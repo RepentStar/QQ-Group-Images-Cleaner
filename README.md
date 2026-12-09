@@ -110,7 +110,7 @@ QQ自带的扫描工具兼具扫描速度慢、扫描结果不全、删除文件
 
 ### 创建虚拟环境并安装依赖：
 
-在项目根目录执行以下命令，uv 会根据 `pyproject.toml` 自动创建 `.venv` 虚拟环境并安装 Pillow 依赖（同时生成 `uv.lock` 锁文件以保证可复现）：
+在项目根目录执行以下命令，uv 会根据 `pyproject.toml` 自动创建 `.venv` 虚拟环境并安装 Pillow 与 ttkbootstrap 依赖（同时生成 `uv.lock` 锁文件以保证可复现）：
 
 ```
 uv sync
@@ -131,6 +131,7 @@ uv run qq_group_images_cleaner.py
 - Python 3.7+
 - [uv](https://docs.astral.sh/uv/)（依赖与虚拟环境管理）
 - Pillow（生成图片缩略图）
+- ttkbootstrap（Tkinter 浅色主题）
 
 依赖的完整定义见 `pyproject.toml`，锁定版本见 `uv.lock`。
 
@@ -145,6 +146,7 @@ QQ-Group-Images-Cleaner/
 │   ├── i18n.py                 # 国际化字符串，支持中英双语
 │   ├── ToolTip.py              # 自定义实现的悬浮提示工具
 │   ├── ImportCheck.py          # 依赖项检查模块
+│   ├── ui_theme.py             # 共享浅色主题和 ttk 样式
 │   └── __init__.py             # 将lib目录标记为Python包
 ├── qq_group_images_cleaner.py  # 程序主入口
 ├── requirements.txt            # Python依赖项列表

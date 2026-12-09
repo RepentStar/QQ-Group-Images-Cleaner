@@ -3,6 +3,7 @@ import random
 from tkinter import ttk, Frame, Label, Scrollbar, Canvas, Toplevel
 from lib.ToolTip import ToolTip
 from lib.ImportCheck import import_PIL
+from lib.ui_theme import COLORS, configure_toplevel
 
 Image, ImageTk = import_PIL()
 
@@ -25,25 +26,29 @@ class ConfirmationDialog:
         self.confirmed = False
         
         self.top = Toplevel(parent)
+        configure_toplevel(self.top)
         self.top.title(self.app._('confirm_delete_title'))
         self.top.transient(parent)
         self.top.grab_set()
+        self.top.minsize(520, 360)
 
         # Message
         count = (total_file_count if total_file_count is not None else len(image_paths)) \
             if message_key == 'confirm_delete_month_msg' else None
         msg = confirmation_message(self.app, year, month, count, message_key)
-        self.message_label = Label(self.top, text=msg, justify='left', padx=10, pady=10)
-        self.message_label.pack()
+        self.message_label = Label(self.top, text=msg, justify='left', anchor='w', wraplength=700,
+                                   padx=12, pady=12, bg=COLORS['background'], fg=COLORS['text'])
+        self.message_label.pack(fill='x')
         self._confirmation_count = count
 
         # Thumbnails Frame
-        thumb_frame = Frame(self.top, bd=2, relief='sunken')
-        thumb_frame.pack(padx=10, pady=10, fill='both', expand=True)
-        self.canvas = Canvas(thumb_frame, width=480, height=250)
+        thumb_frame = Frame(self.top, bd=1, relief='solid', bg=COLORS['border'])
+        thumb_frame.pack(padx=12, pady=(0, 8), fill='both', expand=True)
+        self.canvas = Canvas(thumb_frame, width=480, height=250, bg=COLORS['surface'],
+                             highlightthickness=0, bd=0)
         
         scrollbar = Scrollbar(thumb_frame, orient="vertical", command=self.canvas.yview)
-        self.scrollable_frame = Frame(self.canvas)
+        self.scrollable_frame = Frame(self.canvas, bg=COLORS['surface'])
 
         self.scrollable_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
@@ -56,10 +61,12 @@ class ConfirmationDialog:
         self.load_thumbnails(image_paths, total_file_count=count)
 
         # Buttons
-        button_frame = Frame(self.top, pady=5)
-        button_frame.pack()
-        ttk.Button(button_frame, text=self.app._('cancel_btn'), command=self.cancel).pack(side='right', padx=10)
-        ttk.Button(button_frame, text=self.app._('confirm_btn'), command=self.confirm).pack(side='right')
+        button_frame = ttk.Frame(self.top, style='App.TFrame', padding=(12, 8, 12, 12))
+        button_frame.pack(fill='x')
+        ttk.Button(button_frame, text=self.app._('cancel_btn'), style='Secondary.TButton',
+                   command=self.cancel).pack(side='right', padx=(8, 0))
+        ttk.Button(button_frame, text=self.app._('confirm_btn'), style='Danger.TButton',
+                   command=self.confirm).pack(side='right')
 
     def load_thumbnails(self, image_paths, total_file_count=None):
         """Load a sample of images and display them."""
@@ -83,10 +90,10 @@ class ConfirmationDialog:
                 self.photo_references.append(photo)
 
                 row, col = divmod(i, 4)
-                item_frame = Frame(self.scrollable_frame)
+                item_frame = Frame(self.scrollable_frame, bg=COLORS['surface'])
                 item_frame.grid(row=row, column=col, padx=5, pady=5)
                 
-                img_label = Label(item_frame, image=photo)
+                img_label = Label(item_frame, image=photo, bg=COLORS['surface'])
                 img_label.pack()
                 
                 # Show filename as a tooltip

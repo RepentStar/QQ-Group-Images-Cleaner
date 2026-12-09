@@ -5,6 +5,7 @@ from collections import namedtuple
 from tkinter import messagebox, ttk, Frame, Label, Scrollbar, StringVar, Canvas, Menu, Toplevel, TclError
 from lib.ToolTip import ToolTip
 from lib.ImportCheck import import_PIL
+from lib.ui_theme import COLORS, configure_toplevel
 
 Image, ImageTk = import_PIL()
 
@@ -34,6 +35,7 @@ class ThumbnailViewerWindow:
         self.month = month
         
         self.top = Toplevel(parent)
+        configure_toplevel(self.top)
         self.top.title(self.app._('thumb_viewer_title', self.year, self.month))
         self.top.minsize(800, 600)
         self.top.transient(parent)
@@ -61,17 +63,19 @@ class ThumbnailViewerWindow:
 
     def setup_ui(self):
         # --- Top Control Frame ---
-        control_frame = Frame(self.top, padx=10, pady=5)
+        control_frame = ttk.Frame(self.top, style='App.TFrame', padding=(12, 8))
         control_frame.pack(fill='x')
 
-        Label(control_frame, text=self.app._('items_per_page')).pack(side='left', padx=(0, 5))
-        per_page_combo = ttk.Combobox(control_frame, textvariable=self.items_per_page, state='readonly', width=5)
+        Label(control_frame, text=self.app._('items_per_page'), bg=COLORS['background'],
+              fg=COLORS['muted']).pack(side='left', padx=(0, 5))
+        per_page_combo = ttk.Combobox(control_frame, textvariable=self.items_per_page, state='readonly', width=4)
         per_page_combo['values'] = ['5', '10', '20', '50', '100']
         per_page_combo.bind('<<ComboboxSelected>>', self._on_page_size_change)
         per_page_combo.pack(side='left')
 
-        Label(control_frame, text=self.app._('sort_by')).pack(side='left', padx=(20, 5))
-        sort_menu = ttk.Combobox(control_frame, textvariable=self.sort_option, state='readonly', width=20)
+        Label(control_frame, text=self.app._('sort_by'), bg=COLORS['background'],
+              fg=COLORS['muted']).pack(side='left', padx=(12, 5))
+        sort_menu = ttk.Combobox(control_frame, textvariable=self.sort_option, state='readonly', width=17)
         sort_menu['values'] = [
             self.app._('sort_time_desc'), self.app._('sort_time_asc'),
             self.app._('sort_size_desc'), self.app._('sort_size_asc')
@@ -80,30 +84,36 @@ class ThumbnailViewerWindow:
         sort_menu.pack(side='left')
         sort_menu.bind('<<ComboboxSelected>>', self.sort_and_update)
 
-        self.page_label = Label(control_frame, text="")
-        self.page_label.pack(side='right', padx=10)
-        self.next_button = ttk.Button(control_frame, text=self.app._('next_page'), command=lambda: self.change_page(1))
+        self.page_label = Label(control_frame, text="", bg=COLORS['background'], fg=COLORS['muted'])
+        self.page_label.pack(side='right', padx=(8, 10))
+        self.next_button = ttk.Button(control_frame, text=self.app._('next_page'), style='Secondary.TButton',
+                                      command=lambda: self.change_page(1))
         self.next_button.pack(side='right')
-        self.prev_button = ttk.Button(control_frame, text=self.app._('prev_page'), command=lambda: self.change_page(-1))
+        self.prev_button = ttk.Button(control_frame, text=self.app._('prev_page'), style='Secondary.TButton',
+                                      command=lambda: self.change_page(-1))
         self.prev_button.pack(side='right', padx=5)
-        self.selection_frame = Frame(self.top, padx=10, pady=5)
+        self.selection_frame = ttk.Frame(self.top, style='Surface.TFrame', padding=(12, 6))
         self.selection_frame.pack(fill='x')
-        self.delete_progress = ttk.Progressbar(self.selection_frame, orient='horizontal', mode='determinate', length=120)
-        self.delete_progress.pack(side='right', padx=6)
-        self.status_label = Label(self.selection_frame, text='', anchor='e')
+        self.delete_progress = ttk.Progressbar(self.selection_frame, orient='horizontal', mode='determinate', length=90)
+        self.delete_progress.pack(side='right', padx=(6, 0))
+        self.status_label = Label(self.selection_frame, text='', anchor='e', bg=COLORS['surface'],
+                                  fg=COLORS['muted'])
         self.status_label.pack(side='right', padx=6)
-        self.selection_label = Label(self.selection_frame, text=self.app._('selection_count', 0))
+        self.selection_label = Label(self.selection_frame, text=self.app._('selection_count', 0),
+                                     bg=COLORS['surface'], fg=COLORS['text'])
         self.selection_label.pack(side='right', padx=6)
         self.delete_button = ttk.Button(self.selection_frame, text=self.app._('delete_selected_button'),
+                                        style='Danger.TButton',
                                         command=self.delete_selected, state='disabled')
         self.delete_button.pack(side='right', padx=4)
 
         # --- Main Content (Canvas for thumbnails) ---
-        main_frame = Frame(self.top, bd=1, relief='sunken')
-        main_frame.pack(fill='both', expand=True, padx=10, pady=5)
-        self.canvas = Canvas(main_frame)
+        main_frame = ttk.Frame(self.top, style='Surface.TFrame', padding=1)
+        main_frame.pack(fill='both', expand=True, padx=12, pady=(4, 12))
+        main_frame.configure(relief='solid', borderwidth=1)
+        self.canvas = Canvas(main_frame, bg=COLORS['surface'], highlightthickness=0, bd=0)
         scrollbar = Scrollbar(main_frame, orient="vertical", command=self.canvas.yview)
-        self.scrollable_frame = Frame(self.canvas)
+        self.scrollable_frame = Frame(self.canvas, bg=COLORS['surface'])
 
         self.scrollable_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
@@ -267,19 +277,20 @@ class ThumbnailViewerWindow:
             
             row, col = divmod(i, self.columns)
             
-            frame = Frame(self.scrollable_frame, width=170, height=170, highlightthickness=2, highlightbackground='#f0f0f0')
+            frame = Frame(self.scrollable_frame, width=170, height=170, bg=COLORS['surface'],
+                          highlightthickness=2, highlightbackground=COLORS['border'])
             frame.grid(row=row, column=col, padx=5, pady=5, sticky='nsew')
             frame.grid_propagate(False)
             self.thumb_frames[path] = frame
             
-            label = Label(frame, image=photo)
+            label = Label(frame, image=photo, bg=COLORS['surface'])
             label.pack(expand=True)
             self.thumb_labels[path] = label
 
             label.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
             label.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
             ToolTip(label, os.path.basename(path))
-            frame.configure(highlightbackground='#f0f0f0', highlightcolor='#f0f0f0')
+            frame.configure(highlightbackground=COLORS['border'], highlightcolor=COLORS['border'])
             if path in self.selected_paths:
                 self._apply_selection_style(path)
 
@@ -435,12 +446,12 @@ class ThumbnailViewerWindow:
     def _apply_selection_style(self, path):
         frame = self.thumb_frames.get(path)
         if frame:
-            frame.configure(highlightbackground='#3b82f6', highlightcolor='#3b82f6')
+            frame.configure(highlightbackground=COLORS['accent'], highlightcolor=COLORS['accent'])
 
     def _clear_selection_style(self, path):
         frame = self.thumb_frames.get(path)
         if frame:
-            frame.configure(highlightbackground='#f0f0f0')
+            frame.configure(highlightbackground=COLORS['border'], highlightcolor=COLORS['border'])
 
     def _clear_all_selection(self):
         for path in list(self.selected_paths):

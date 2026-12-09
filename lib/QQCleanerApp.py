@@ -6,17 +6,18 @@ from pathlib import Path
 from ctypes import wintypes
 from datetime import datetime
 from collections import defaultdict
-from tkinter import filedialog, messagebox, ttk, Frame, Label, Scrollbar, Spinbox, StringVar, Menu, W, E, N, S, simpledialog
+from tkinter import filedialog, messagebox, ttk, StringVar, Menu, W, E, N, S, simpledialog
 from lib.ImportCheck import import_PIL
 from lib.ConfirmationDialog import ConfirmationDialog
 from lib.ThumbnailViewerWindow import ThumbnailViewerWindow
 from lib.i18n import I18N_STRINGS
+from lib.ui_theme import configure_root
 
 Image, ImageTk = import_PIL()
 
 class QQCleanerApp:
     def __init__(self, root):
-        self.root = root
+        self.root = configure_root(root)
         self.lang = 'zh'  # Default language is Chinese
         self._deletion_active = False
 
@@ -46,65 +47,88 @@ class QQCleanerApp:
         language_menu.add_command(label="中文", command=lambda: self.set_language('zh'))
         language_menu.add_command(label="English", command=lambda: self.set_language('en'))
         
-        self.root.minsize(600, 450)
+        self.root.minsize(760, 500)
+        self.root.configure(padx=0, pady=0)
 
-        top_frame = Frame(self.root, padx=10, pady=10)
-        top_frame.pack(fill='x')
+        app_frame = ttk.Frame(self.root, style='App.TFrame', padding=(20, 16, 20, 12))
+        app_frame.pack(fill='both', expand=True)
+        app_frame.grid_columnconfigure(0, weight=1)
+        app_frame.grid_rowconfigure(2, weight=1)
 
-        self.folder_label = Label(top_frame)
-        self.folder_label.pack(side='left')
-        ttk.Entry(top_frame, textvariable=self.root_path, state='readonly').pack(side='left', fill='x', expand=True, padx=5)
-        
-        self.auto_select_button = ttk.Button(top_frame, command=self.auto_select_folder)
-        self.auto_select_button.pack(side='left', padx=(0, 5))
-        
-        self.select_folder_button = ttk.Button(top_frame, command=self.select_folder)
-        self.select_folder_button.pack(side='left')
+        header = ttk.Frame(app_frame, style='App.TFrame')
+        header.grid(row=0, column=0, sticky='ew', pady=(0, 14))
+        self.title_label = ttk.Label(header, text=self._('window_title'), style='Title.TLabel')
+        self.title_label.pack(anchor='w')
 
-        mid_frame = Frame(self.root, padx=10, pady=5)
-        mid_frame.pack(fill='both', expand=True)
+        top_frame = ttk.Frame(app_frame, style='Surface.TFrame', padding=(14, 12))
+        top_frame.grid(row=1, column=0, sticky='ew', pady=(0, 12))
+        top_frame.grid_columnconfigure(1, weight=1)
 
-        self.tree = ttk.Treeview(mid_frame, columns=('month', 'size', 'count'), show='headings')
-        vsb = Scrollbar(mid_frame, orient="vertical", command=self.tree.yview)
+        self.folder_label = ttk.Label(top_frame, style='Surface.TLabel')
+        self.folder_label.grid(row=0, column=0, sticky='w', padx=(0, 10))
+        self.folder_entry = ttk.Entry(top_frame, textvariable=self.root_path, state='readonly')
+        self.folder_entry.grid(row=0, column=1, sticky='ew', padx=(0, 10))
+
+        self.auto_select_button = ttk.Button(top_frame, command=self.auto_select_folder, style='Secondary.TButton')
+        self.auto_select_button.grid(row=0, column=2, padx=(0, 6))
+        self.select_folder_button = ttk.Button(top_frame, command=self.select_folder, style='Secondary.TButton')
+        self.select_folder_button.grid(row=0, column=3)
+
+        mid_frame = ttk.Frame(app_frame, style='Surface.TFrame', padding=(8, 8))
+        mid_frame.grid(row=2, column=0, sticky='nsew', pady=(0, 12))
+        mid_frame.grid_rowconfigure(0, weight=1)
+        mid_frame.grid_columnconfigure(0, weight=1)
+
+        self.tree = ttk.Treeview(mid_frame, columns=('month', 'size', 'count'),
+                                 show='tree headings', style='Results.Treeview')
+        self.tree.column('#0', width=32, minwidth=32, stretch=False, anchor='center')
+        self.tree.heading('#0', text='')
+        self.tree.column('month', width=210, minwidth=120, anchor='w')
+        self.tree.column('size', width=150, minwidth=100, anchor='e')
+        self.tree.column('count', width=130, minwidth=90, anchor='e')
+        vsb = ttk.Scrollbar(mid_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.grid(row=0, column=0, sticky=N+S+W+E)
-        vsb.grid(row=0, column=1, sticky=N+S)
+        vsb.grid(row=0, column=1, sticky=N+S, padx=(6, 0))
         self.tree.bind("<Double-1>", self.on_tree_double_click)
         self.tree.bind("<Button-3>", self.on_tree_right_click)
         self._context_month = None
         self.tree_menu = Menu(self.root, tearoff=0)
         self.tree_menu.add_command(label="", command=self.tree_delete_month)
-        mid_frame.grid_rowconfigure(0, weight=1)
-        mid_frame.grid_columnconfigure(0, weight=1)
+        bottom_frame = ttk.Frame(app_frame, style='App.TFrame')
+        bottom_frame.grid(row=3, column=0, sticky='ew', pady=(0, 10))
 
-        bottom_frame = Frame(self.root, padx=10, pady=10)
-        bottom_frame.pack(fill='x')
-
-        self.scan_button = ttk.Button(bottom_frame, command=self.start_scan, state='disabled')
+        self.scan_button = ttk.Button(bottom_frame, command=self.start_scan, state='disabled',
+                                      style='Primary.TButton')
         self.scan_button.pack(side='left')
 
-        self.delete_label = Label(bottom_frame)
-        self.delete_label.pack(side='left', padx=(20, 5))
-        self.year_spinbox = Spinbox(bottom_frame, from_=2000, to=datetime.now().year, width=6)
+        actions_frame = ttk.Frame(bottom_frame, style='App.TFrame')
+        actions_frame.pack(side='right')
+        self.delete_label = ttk.Label(actions_frame, style='Muted.TLabel')
+        self.delete_label.pack(side='left', padx=(0, 8))
+        self.year_spinbox = ttk.Spinbox(actions_frame, from_=2000, to=datetime.now().year, width=6)
         self.year_spinbox.pack(side='left')
-        self.month_spinbox = Spinbox(bottom_frame, from_=1, to=12, width=4)
-        self.month_spinbox.pack(side='left', padx=5)
+        self.month_spinbox = ttk.Spinbox(actions_frame, from_=1, to=12, width=4)
+        self.month_spinbox.pack(side='left', padx=(6, 8))
         self.year_spinbox.delete(0, 'end'); self.year_spinbox.insert(0, str(datetime.now().year))
         self.month_spinbox.delete(0, 'end'); self.month_spinbox.insert(0, str(datetime.now().month))
         
-        self.delete_button = ttk.Button(bottom_frame, command=self.start_delete, state='disabled')
-        self.delete_button.pack(side='left', padx=5)
+        self.delete_button = ttk.Button(actions_frame, command=self.start_delete, state='disabled',
+                                        style='Danger.TButton')
+        self.delete_button.pack(side='left')
 
-        status_frame = Frame(self.root, padx=10, pady=5, bd=1, relief='sunken')
-        status_frame.pack(fill='x', side='bottom')
+        status_frame = ttk.Frame(app_frame, style='App.TFrame', padding=(2, 2))
+        status_frame.grid(row=4, column=0, sticky='ew')
+        status_frame.grid_columnconfigure(0, weight=1)
         self.progress = ttk.Progressbar(status_frame, orient='horizontal', mode='determinate')
-        self.progress.pack(side='right')
-        self.status_label = Label(status_frame, text="", anchor='w')
+        self.progress.pack(side='right', padx=(12, 0))
+        self.status_label = ttk.Label(status_frame, text="", anchor='w', style='Status.TLabel')
         self.status_label.pack(fill='x')
 
     def update_ui_language(self):
         """Update all text elements in the UI to the current language."""
         self.root.title(self._('window_title'))
+        self.title_label.config(text=self._('window_title'))
         self.root.nametowidget(self.root.cget('menu')).entryconfig(1, label=self._('language_menu'))
         
         self.folder_label.config(text=self._('folder_label'))
@@ -117,6 +141,9 @@ class QQCleanerApp:
         self.tree.heading('month', text=self._('tree_month'))
         self.tree.heading('size', text=self._('tree_size'))
         self.tree.heading('count', text=self._('tree_count'))
+        self.tree.heading('month', anchor='w')
+        self.tree.heading('size', anchor='e')
+        self.tree.heading('count', anchor='e')
 
         if not self.root_path.get():
             self.status_label.config(text=self._('status_select_folder'))
