@@ -6,9 +6,20 @@ from lib.ImportCheck import import_PIL
 
 Image, ImageTk = import_PIL()
 
+
+def confirmation_message(app, year, month, count=None, message_key='confirm_delete_msg'):
+    if message_key == 'confirm_delete_month_msg':
+        if app.lang == 'zh':
+            return app._(message_key, year, f"{month:02d}", count)
+        return app._(message_key, year=year, month=f"{month:02d}", count=count)
+    if app.lang == 'zh':
+        return app._(message_key, year, month)
+    return app._(message_key, year=year, month=month)
+
 class ConfirmationDialog:
     """A custom dialog to confirm deletion with image previews."""
-    def __init__(self, parent, app, year, month, image_paths):
+    def __init__(self, parent, app, year, month, image_paths, message_key='confirm_delete_msg',
+                 total_file_count=None):
         self.parent = parent
         self.app = app
         self.confirmed = False
@@ -19,11 +30,12 @@ class ConfirmationDialog:
         self.top.grab_set()
 
         # Message
-        if self.app.lang == 'zh':
-            msg = self.app._('confirm_delete_msg', year, month)
-        else:
-            msg = self.app._('confirm_delete_msg', year=year, month=month)
-        Label(self.top, text=msg, justify='left', padx=10, pady=10).pack()
+        count = (total_file_count if total_file_count is not None else len(image_paths)) \
+            if message_key == 'confirm_delete_month_msg' else None
+        msg = confirmation_message(self.app, year, month, count, message_key)
+        self.message_label = Label(self.top, text=msg, justify='left', padx=10, pady=10)
+        self.message_label.pack()
+        self._confirmation_count = count
 
         # Thumbnails Frame
         thumb_frame = Frame(self.top, bd=2, relief='sunken')
@@ -41,7 +53,7 @@ class ConfirmationDialog:
         scrollbar.pack(side="right", fill="y")
         
         self.photo_references = [] # IMPORTANT: Keep reference to avoid garbage collection
-        self.load_thumbnails(image_paths)
+        self.load_thumbnails(image_paths, total_file_count=count)
 
         # Buttons
         button_frame = Frame(self.top, pady=5)
@@ -49,10 +61,19 @@ class ConfirmationDialog:
         ttk.Button(button_frame, text=self.app._('cancel_btn'), command=self.cancel).pack(side='right', padx=10)
         ttk.Button(button_frame, text=self.app._('confirm_btn'), command=self.confirm).pack(side='right')
 
-    def load_thumbnails(self, image_paths):
+    def load_thumbnails(self, image_paths, total_file_count=None):
         """Load a sample of images and display them."""
         sample_size = 20
-        paths_to_show = random.sample(image_paths, min(len(image_paths), sample_size))
+        decodable_paths = []
+        for path in image_paths:
+            try:
+                with Image.open(path) as image:
+                    image.verify()
+                decodable_paths.append(path)
+            except Exception:
+                continue
+        paths_to_show = random.sample(decodable_paths, min(len(decodable_paths), sample_size))
+        self._preview_paths = paths_to_show
         
         for i, path in enumerate(paths_to_show):
             try:

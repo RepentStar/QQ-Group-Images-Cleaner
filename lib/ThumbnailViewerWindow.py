@@ -1,11 +1,30 @@
 import os
 import sys
 import threading
-from tkinter import messagebox, ttk, Frame, Label, Scrollbar, StringVar, Canvas, Menu, Toplevel
+from collections import namedtuple
+from tkinter import messagebox, ttk, Frame, Label, Scrollbar, StringVar, Canvas, Menu, Toplevel, TclError
 from lib.ToolTip import ToolTip
 from lib.ImportCheck import import_PIL
 
 Image, ImageTk = import_PIL()
+
+DeletionResult = namedtuple('DeletionResult', 'succeeded failed')
+
+
+def delete_paths(paths, progress_callback=None):
+    """Remove paths without touching Tk or application state."""
+    succeeded, failed = [], []
+    total = len(paths)
+    interval = max(1, (total + 99) // 100)
+    for index, path in enumerate(paths, 1):
+        try:
+            os.remove(path)
+            succeeded.append(path)
+        except OSError:
+            failed.append(path)
+        if progress_callback and (index % interval == 0 or index == total):
+            progress_callback(index, total)
+    return DeletionResult(succeeded, failed)
 
 class ThumbnailViewerWindow:
     def __init__(self, parent, app, image_paths, year, month):
@@ -27,6 +46,9 @@ class ThumbnailViewerWindow:
         self.selected_paths = set() # path -> selected on current page
         self._drag_anchor = None
         self._selection_box = None
+        self._binding_ids = {}
+        self._wheel_binding_id = None
+        self._closed = False
         
         self.current_page = 1
         self.items_per_page = StringVar(value='20')
@@ -45,7 +67,7 @@ class ThumbnailViewerWindow:
         Label(control_frame, text=self.app._('items_per_page')).pack(side='left', padx=(0, 5))
         per_page_combo = ttk.Combobox(control_frame, textvariable=self.items_per_page, state='readonly', width=5)
         per_page_combo['values'] = ['5', '10', '20', '50', '100']
-        per_page_combo.bind('<<ComboboxSelected>>', lambda e: self.update_view())
+        per_page_combo.bind('<<ComboboxSelected>>', self._on_page_size_change)
         per_page_combo.pack(side='left')
 
         Label(control_frame, text=self.app._('sort_by')).pack(side='left', padx=(20, 5))
@@ -64,6 +86,17 @@ class ThumbnailViewerWindow:
         self.next_button.pack(side='right')
         self.prev_button = ttk.Button(control_frame, text=self.app._('prev_page'), command=lambda: self.change_page(-1))
         self.prev_button.pack(side='right', padx=5)
+        self.selection_frame = Frame(self.top, padx=10, pady=5)
+        self.selection_frame.pack(fill='x')
+        self.delete_progress = ttk.Progressbar(self.selection_frame, orient='horizontal', mode='determinate', length=120)
+        self.delete_progress.pack(side='right', padx=6)
+        self.status_label = Label(self.selection_frame, text='', anchor='e')
+        self.status_label.pack(side='right', padx=6)
+        self.selection_label = Label(self.selection_frame, text=self.app._('selection_count', 0))
+        self.selection_label.pack(side='right', padx=6)
+        self.delete_button = ttk.Button(self.selection_frame, text=self.app._('delete_selected_button'),
+                                        command=self.delete_selected, state='disabled')
+        self.delete_button.pack(side='right', padx=4)
 
         # --- Main Content (Canvas for thumbnails) ---
         main_frame = Frame(self.top, bd=1, relief='sunken')
@@ -80,10 +113,10 @@ class ThumbnailViewerWindow:
         scrollbar.pack(side="right", fill="y")
 
         # --- Mouse Wheel Scrolling ---
-        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self._wheel_binding_id = self.top.bind('<MouseWheel>', self._on_mousewheel, add='+')
 
         # --- Resize Handling ---
-        self.top.bind('<Configure>', self.on_resize)
+        self._binding_ids['<Configure>'] = (self.top, self.top.bind('<Configure>', self.on_resize, add='+'))
 
         # --- Context Menu ---
         self.context_menu = Menu(self.top, tearoff=0)
@@ -91,11 +124,13 @@ class ThumbnailViewerWindow:
         self.clicked_image_path = None
 
         # --- Keyboard Delete ---
-        self.top.bind("<Delete>", lambda e: self.delete_selected())
+        self._binding_ids['<Delete>'] = (self.top, self.top.bind("<Delete>", lambda e: self.delete_selected(), add='+'))
         # --- Box Selection ---
-        self.scrollable_frame.bind("<Button-1>", self._start_selection)
-        self.scrollable_frame.bind_all("<B1-Motion>", self._update_selection)
-        self.scrollable_frame.bind_all("<ButtonRelease-1>", self._end_selection)
+        self._binding_ids['<Button-1>'] = (self.scrollable_frame, self.scrollable_frame.bind("<Button-1>", self._start_selection, add='+'))
+        self._binding_ids['<B1-Motion>'] = (self.top, self.top.bind("<B1-Motion>", self._update_selection, add='+'))
+        self._binding_ids['<ButtonRelease-1>'] = (self.top, self.top.bind("<ButtonRelease-1>", self._end_selection, add='+'))
+        self.top.bind('<Destroy>', self._on_destroy, add='+')
+        self.top.protocol('WM_DELETE_WINDOW', self._request_close)
 
     def _on_mousewheel(self, event):
         """Handle mouse wheel scrolling on the canvas."""
@@ -148,10 +183,15 @@ class ThumbnailViewerWindow:
             
         self.all_images.sort(key=lambda x: x[key_func], reverse=reverse)
         self.current_page = 1
+        self._clear_all_selection()
         self.update_view()
 
-    def update_view(self, force_reload=True):
+    def update_view(self, force_reload=True, preserve_selection=False):
         """Clears and repopulates the thumbnail view for the current page."""
+        if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+            return
+        if not preserve_selection:
+            self._clear_all_selection()
         for widget in self.scrollable_frame.winfo_children():
             widget.destroy()
         
@@ -167,6 +207,7 @@ class ThumbnailViewerWindow:
         total_items = len(self.all_images)
         self.total_pages = (total_items + per_page - 1) // per_page
         if self.total_pages == 0: self.total_pages = 1
+        self.current_page = max(1, min(getattr(self, 'current_page', 1), self.total_pages))
 
         start_index = (self.current_page - 1) * per_page
         end_index = start_index + per_page
@@ -183,26 +224,39 @@ class ThumbnailViewerWindow:
     def _load_thumbnails_thread(self, image_data):
         """Load thumbnail images in the background."""
         for data in image_data:
+            if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+                return
             path = data['path']
             if path in self.photo_references:
                 continue
             try:
                 image = Image.open(path)
                 image.thumbnail((150, 150))
+                if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+                    return
                 photo = ImageTk.PhotoImage(image)
                 self.photo_references[path] = photo
             except Exception as e:
                 print(f"Error loading thumbnail for {path}: {e}")
         
-        self.top.after(0, lambda: self.populate_thumbnails(image_data))
+        if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+            return
+        try:
+            self.top.after(0, lambda: self.populate_thumbnails(image_data))
+        except (TclError, RuntimeError):
+            if not getattr(self, '_closed', False):
+                raise
 
     def populate_thumbnails(self, image_data):
         """Place loaded thumbnails onto the canvas in a fixed grid."""
+        if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+            return
         for widget in self.scrollable_frame.winfo_children():
             widget.destroy()
         self.thumb_labels.clear()
         self.thumb_frames.clear()
-        self._clear_all_selection()
+        visible_paths = {item['path'] for item in image_data}
+        self.selected_paths.intersection_update(visible_paths)
         self._clear_selection_box()
 
         for i, data in enumerate(image_data):
@@ -226,9 +280,12 @@ class ThumbnailViewerWindow:
             label.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
             ToolTip(label, os.path.basename(path))
             frame.configure(highlightbackground='#f0f0f0', highlightcolor='#f0f0f0')
+            if path in self.selected_paths:
+                self._apply_selection_style(path)
 
         for col_index in range(self.columns):
             self.scrollable_frame.grid_columnconfigure(col_index, weight=1)
+        self._update_selection_controls()
 
     def update_page_controls(self):
         """Update the state of pagination buttons and label."""
@@ -241,17 +298,60 @@ class ThumbnailViewerWindow:
         new_page = self.current_page + delta
         if 1 <= new_page <= self.total_pages:
             self.current_page = new_page
+            self._clear_all_selection()
+            self._update_selection_controls()
             self.update_view()
+
+    def _on_page_size_change(self, event=None):
+        self.current_page = 1
+        self._clear_all_selection()
+        self._update_selection_controls()
+        self.update_view()
+
+    def _update_selection_controls(self):
+        count = len(self.selected_paths)
+        if hasattr(self, 'selection_label'):
+            if getattr(self, 'app', None) is not None:
+                self.selection_label.config(text=self.app._('selection_count', count))
+        if hasattr(self, 'delete_button'):
+            self.delete_button.config(state='normal' if count and not getattr(self, '_deletion_active', False) else 'disabled')
+
+    def _on_destroy(self, event):
+        if getattr(event, 'widget', None) is not self.top:
+            return
+        self._closed = True
+        for sequence, binding in getattr(self, '_binding_ids', {}).items():
+            widget, binding_id = binding
+            if binding_id and widget is not getattr(self, 'scrollable_frame', None):
+                widget.unbind(sequence, binding_id)
+        wheel_id = getattr(self, '_wheel_binding_id', None)
+        if wheel_id:
+            self.top.unbind('<MouseWheel>', wheel_id)
+        self._binding_ids = {}
+        self._wheel_binding_id = None
+        self._drag_anchor = None
+        self._selection_box = None
+        self.app = None
+
+    def _request_close(self):
+        if getattr(self, '_deletion_active', False):
+            self._close_requested = True
+            self.top.withdraw()
+            return
+        self._closed = True
+        self.top.destroy()
 
     def show_context_menu(self, event, path):
         self.clicked_image_path = path
+        self._select_context_target(path)
         self.context_menu.delete(0, 'end')
         if self.selected_paths:
             self.context_menu.add_command(
                 label=self.app._('context_delete_selected', len(self.selected_paths)),
                 command=self.delete_selected)
             self.context_menu.add_separator()
-        self.context_menu.add_command(label=self.app._('context_delete'), command=self.delete_image)
+        else:
+            self.context_menu.add_command(label=self.app._('context_delete_image'), command=self.delete_image)
         self.context_menu.add_command(label=self.app._('context_open'), command=self.open_image)
         self.context_menu.add_command(label=self.app._('context_open_dir'), command=self.open_image_directory)
         self.context_menu.tk_popup(event.x_root, event.y_root)
@@ -260,7 +360,12 @@ class ThumbnailViewerWindow:
         """Begin a box selection (drag) or single-image click selection."""
         self._drag_anchor = (event.x_root, event.y_root)
         if path is not None:
-            self._apply_selection(path)
+            self._apply_selection(path, event)
+
+    def _select_context_target(self, path):
+        """Keep a selected group for context actions, or select the target alone."""
+        if path not in self.selected_paths:
+            self._replace_selection({path})
 
     def _update_selection(self, event):
         """Track the drag rectangle, highlight currently boxed images."""
@@ -296,26 +401,36 @@ class ThumbnailViewerWindow:
 
     def _highlight_intersecting(self, left, top, right, bottom):
         """Select images whose frames intersect the selection rectangle."""
-        for path in list(self.selected_paths):
-            self._clear_selection_style(path)
-        self.selected_paths.clear()
+        selection = set()
         for path, frame in self.thumb_frames.items():
             fx1 = frame.winfo_rootx()
             fy1 = frame.winfo_rooty()
             fx2 = fx1 + frame.winfo_width()
             fy2 = fy1 + frame.winfo_height()
             if not (fx2 < left or fx1 > right or fy2 < top or fy1 > bottom):
+                selection.add(path)
+        self._replace_selection(selection)
+
+    def _replace_selection(self, paths):
+        for path in self.selected_paths - paths:
+            self._clear_selection_style(path)
+        for path in paths - self.selected_paths:
+            self._apply_selection_style(path)
+        self.selected_paths = set(paths)
+        self._update_selection_controls()
+
+    def _apply_selection(self, path, event=None):
+        """Apply plain-click replacement or Ctrl-click membership toggle."""
+        if event is not None and event.state & 0x4:
+            if path in self.selected_paths:
+                self.selected_paths.discard(path)
+                self._clear_selection_style(path)
+            else:
                 self.selected_paths.add(path)
                 self._apply_selection_style(path)
-
-    def _apply_selection(self, path):
-        """Toggle selection of a single image (empty box selection)."""
-        if path in self.selected_paths:
-            self.selected_paths.discard(path)
-            self._clear_selection_style(path)
+            self._update_selection_controls()
         else:
-            self.selected_paths.add(path)
-            self._apply_selection_style(path)
+            self._replace_selection({path})
 
     def _apply_selection_style(self, path):
         frame = self.thumb_frames.get(path)
@@ -331,51 +446,110 @@ class ThumbnailViewerWindow:
         for path in list(self.selected_paths):
             self._clear_selection_style(path)
         self.selected_paths.clear()
+        self._update_selection_controls()
 
     def delete_selected(self):
         """Delete all currently selected images."""
         paths = list(self.selected_paths)
-        if not paths:
+        if (not paths or getattr(self, '_deletion_active', False) or
+                getattr(self.app, '_deletion_active', False)):
             return
         if not messagebox.askyesno(self.app._('confirm_delete_title'),
                                    self.app._('confirm_delete_selected_msg', len(paths)),
                                    parent=self.top):
             return
-        failed = []
-        for path in paths:
+        self._begin_deletion(paths)
+
+    def _begin_deletion(self, paths):
+        if getattr(self.app, '_deletion_active', False):
+            return False
+        # Tk callbacks run on the main thread, so this check-and-set is atomic
+        # with respect to every other viewer and the main-window delete actions.
+        self.app._deletion_active = True
+        self._deletion_active = True
+        self._update_selection_controls()
+        threading.Thread(target=self._delete_paths_worker, args=(paths,), daemon=True).start()
+        return True
+
+    def _delete_paths_worker(self, paths):
+        result = delete_paths(paths, lambda current, total: self._report_delete_progress(current, total))
+        self.top.after(0, lambda: self._finish_selected_deletion(result))
+
+    def _report_delete_progress(self, current, total):
+        self.top.after(0, lambda: self._update_delete_progress(current, total))
+
+    def _update_delete_progress(self, current, total):
+        self.delete_progress.config(maximum=max(total, 1), value=current)
+        self.status_label.config(text=self.app._('status_deleting', current, total))
+
+    def _finish_selected_deletion(self, result):
+        data = self.app.file_data[self.year][self.month]['paths']
+        succeeded = set(result.succeeded)
+        data[:] = [path for path in data if path not in succeeded]
+        total_size = 0
+        for path in data:
             try:
-                os.remove(path)
-                self.app.file_data[self.year][self.month]['paths'].remove(path)
-            except Exception:
-                failed.append(path)
-        self._clear_all_selection()
-        self.all_images = [img for img in self.all_images if img['path'] not in paths or img['path'] in failed]
-        self.images_on_page = [img for img in self.images_on_page if img['path'] not in paths or img['path'] in failed]
+                total_size += os.path.getsize(path)
+            except OSError:
+                pass
+        self.app.file_data[self.year][self.month]['size'] = total_size
+        failed = set(result.failed)
+        self.selected_paths.intersection_update(failed)
+        self.all_images = [img for img in self.all_images if img['path'] not in succeeded]
+        self.images_on_page = [img for img in self.images_on_page if img['path'] not in succeeded]
+        for path in result.succeeded:
+            self.thumb_labels.pop(path, None)
+            self.thumb_frames.pop(path, None)
+            self.photo_references.pop(path, None)
         if failed:
-            messagebox.showerror(self.app._('error_title'),
-                                 f"{len(failed)} 个文件删除失败，可能正被占用。",
-                                 parent=self.top)
-        self.populate_thumbnails(self.images_on_page)
+            filenames = ', '.join(os.path.basename(path) for path in result.failed[:5])
+            extra = len(result.failed) - min(5, len(result.failed))
+            suffix = self.app._('additional_failed_count', extra) if extra else ''
+            self.app_status = self.app._('delete_failed_files', len(result.succeeded), len(result.failed), filenames, suffix)
+            messagebox.showerror(self.app._('error_title'), self.app_status, parent=self.top)
+        try:
+            per_page = int(self.items_per_page.get())
+        except (AttributeError, ValueError):
+            per_page = 20
+        self.total_pages = max(1, (len(self.all_images) + per_page - 1) // per_page)
+        self.current_page = max(1, min(getattr(self, 'current_page', 1), self.total_pages))
+        start = (self.current_page - 1) * per_page
+        self.images_on_page = self.all_images[start:start + per_page]
+        self.selected_paths = failed.intersection(img['path'] for img in self.images_on_page)
+        if not getattr(self, '_close_requested', False):
+            self.update_view(preserve_selection=True)
         self.update_page_controls()
+        self.delete_progress['value'] = 0
+        if hasattr(self, 'status_label'):
+            self.status_label.config(text='')
+        self._deletion_active = False
+        self._update_selection_controls()
+        if not data:
+            months = self.app.file_data.get(self.year)
+            if months is not None:
+                months.pop(self.month, None)
+                if not months:
+                    self.app.file_data.pop(self.year, None)
+            if not any(months for months in self.app.file_data.values()):
+                self.app.delete_button.config(state='disabled')
+        if succeeded:
+            self.app.update_treeview()
+        if getattr(self, '_close_requested', False):
+            self._close_requested = False
+            self.app._deletion_active = False
+            self._closed = True
+            self.top.destroy()
+        else:
+            self.app._deletion_active = False
 
     def delete_image(self):
         path = self.clicked_image_path
-        if not path: return
+        if (not path or getattr(self, '_deletion_active', False) or
+                getattr(self.app, '_deletion_active', False)): return
         
-        if messagebox.askyesno(self.app._('confirm_delete_title'), f"确认删除文件?\n{os.path.basename(path)}", parent=self.top):
-            try:
-                os.remove(path)
-                self.thumb_labels[path].master.destroy()
-                del self.thumb_labels[path]
-                self.all_images = [img for img in self.all_images if img['path'] != path]
-                self.images_on_page = [img for img in self.images_on_page if img['path'] != path]
-                
-                self.populate_thumbnails(self.images_on_page)
-                self.update_page_controls()
-
-                self.app.file_data[self.year][self.month]['paths'].remove(path)
-            except Exception as e:
-                messagebox.showerror(self.app._('error_title'), f"删除失败: {e}", parent=self.top)
+        if messagebox.askyesno(self.app._('confirm_delete_title'), self.app._('confirm_delete_selected_msg', 1), parent=self.top):
+            self.selected_paths = {path}
+            self._begin_deletion([path])
 
     def open_image(self):
         if self.clicked_image_path:

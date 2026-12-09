@@ -18,6 +18,7 @@ class QQCleanerApp:
     def __init__(self, root):
         self.root = root
         self.lang = 'zh'  # Default language is Chinese
+        self._deletion_active = False
 
         # --- Data Storage ---
         self.file_data = defaultdict(lambda: defaultdict(lambda: {'size': 0, 'paths': []}))
@@ -26,9 +27,9 @@ class QQCleanerApp:
         self.setup_ui()
         self.update_ui_language()
 
-    def _(self, key, *args):
+    def _(self, key, *args, **kwargs):
         """Simple text translation helper."""
-        return I18N_STRINGS[self.lang].get(key, key).format(*args)
+        return I18N_STRINGS[self.lang].get(key, key).format(*args, **kwargs)
 
     def set_language(self, lang_code):
         """Set the application language and update UI."""
@@ -323,18 +324,20 @@ class QQCleanerApp:
 
     def tree_delete_month(self):
         """Delete all images of the right-clicked month."""
-        if not self._context_month:
+        if not self._context_month or getattr(self, '_deletion_active', False):
             return
         year, month = self._context_month
         paths = self.file_data.get(year, {}).get(month, {}).get('paths', [])
         if not paths:
             return
-        if not messagebox.askyesno(
-            self._('confirm_delete_title'),
-            self._('confirm_delete_month_msg', year, f"{month:02d}", len(paths)),
-            parent=self.root
-        ):
+        dialog = ConfirmationDialog(self.root, self, year, month, paths,
+                                    message_key='confirm_delete_month_msg', total_file_count=len(paths))
+        self.root.wait_window(dialog.top)
+        if not dialog.confirmed:
             return
+        if self._deletion_active:
+            return
+        self._deletion_active = True
         self.scan_button.config(state='disabled')
         self.delete_button.config(state='disabled')
         self.status_label.config(text=self._('status_deleting', '0', len(paths)))
@@ -342,6 +345,8 @@ class QQCleanerApp:
 
     def start_delete(self):
         """Confirm and start the deletion process."""
+        if getattr(self, '_deletion_active', False):
+            return
         try:
             target_year = int(self.year_spinbox.get())
             target_month = int(self.month_spinbox.get())
@@ -366,10 +371,14 @@ class QQCleanerApp:
             self.status_label.config(text="No files to delete for the selected period.")
             return
 
-        dialog = ConfirmationDialog(self.root, self, target_year, target_month, image_paths_to_preview)
+        dialog = ConfirmationDialog(self.root, self, target_year, target_month, image_paths_to_preview,
+                                    total_file_count=len(paths_to_delete))
         self.root.wait_window(dialog.top)
 
         if dialog.confirmed:
+            if self._deletion_active:
+                return
+            self._deletion_active = True
             self.scan_button.config(state='disabled')
             self.delete_button.config(state='disabled')
             self.status_label.config(text=self._('status_deleting', '0', len(paths_to_delete)))
@@ -379,30 +388,44 @@ class QQCleanerApp:
 
     def delete_thread(self, paths_to_delete):
         """The actual deletion logic that runs in the background."""
-        total_files = len(paths_to_delete)
-        deleted_count, error_count = 0, 0
-        
-        self.root.after(0, lambda: self.progress.config(maximum=total_files, value=0))
-
-        for i, path in enumerate(paths_to_delete):
-            try:
-                os.remove(path)
-                deleted_count += 1
-            except (OSError, PermissionError) as e:
-                print(f"Could not delete {path}: {e}")
-                error_count += 1
-            
-            if (i + 1) % 50 == 0 or (i + 1) == total_files:
-                self.root.after(0, lambda i=i: self.update_delete_progress(i + 1, total_files))
-
-        self.root.after(0, lambda: self.finish_delete(deleted_count, error_count))
+        from lib.ThumbnailViewerWindow import delete_paths
+        result = delete_paths(paths_to_delete, lambda current, total: self.root.after(
+            0, lambda current=current, total=total: self.update_delete_progress(current, total)))
+        self.root.after(0, lambda: self.finish_delete(result))
 
     def update_delete_progress(self, current, total):
-        self.progress['value'] = current
+        self.progress.config(maximum=max(total, 1), value=current)
         self.status_label.config(text=self._('status_deleting', current, total))
 
-    def finish_delete(self, deleted_count, error_count):
+    def finish_delete(self, result):
         """Update the GUI after deletion is complete."""
+        deleted_count, error_count = len(result.succeeded), len(result.failed)
+        succeeded = set(result.succeeded)
+        for months in self.file_data.values():
+            for data in months.values():
+                data['paths'][:] = [path for path in data['paths'] if path not in succeeded]
+                size = 0
+                for path in data['paths']:
+                    try:
+                        size += os.path.getsize(path)
+                    except OSError:
+                        pass
+                data['size'] = size
+        for year in list(self.file_data.keys()):
+            months = self.file_data[year]
+            for month in list(months.keys()):
+                if not months[month]['paths']:
+                    del months[month]
+            if not months:
+                del self.file_data[year]
         self.status_label.config(text=self._('status_delete_complete', deleted_count, error_count))
+        if result.failed:
+            names = ', '.join(os.path.basename(path) for path in result.failed[:5])
+            extra = len(result.failed) - min(5, len(result.failed))
+            suffix = self._('additional_failed_count', extra) if extra else ''
+            self.status_label.config(text=self._('main_delete_failed_files', deleted_count, error_count, names, suffix))
         self.progress['value'] = 0
-        self.start_scan()
+        self.update_treeview()
+        self.scan_button.config(state='normal')
+        self.delete_button.config(state='normal' if any(months for months in self.file_data.values()) else 'disabled')
+        self._deletion_active = False
