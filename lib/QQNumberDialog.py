@@ -10,6 +10,10 @@ class QQNumberDialog:
         self.result = None
         self.top = Toplevel(parent)
         configure_toplevel(self.top)
+        app = getattr(parent.winfo_toplevel(), 'app', None)
+        register = getattr(app, 'register_toplevel', None)
+        if callable(register):
+            register(self.top)
         self.top.title(title)
         self.top.transient(parent)
         self.top.resizable(False, False)

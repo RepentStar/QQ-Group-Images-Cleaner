@@ -4,13 +4,14 @@ import queue
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk, BooleanVar, StringVar, Menu, Text, Toplevel, W, E, N, S
+from tkinter import filedialog, messagebox, ttk, BooleanVar, StringVar, Menu, Text, Toplevel, W, E, N, S, TclError
 from lib.ImportCheck import import_PIL
 from lib.ConfirmationDialog import ConfirmationDialog
 from lib.QQNumberDialog import QQNumberDialog
 from lib.ThumbnailViewerWindow import ThumbnailViewerWindow
 from lib.i18n import I18N_STRINGS
-from lib.ui_theme import COLORS, configure_root, configure_toplevel
+from lib.ui_theme import (COLORS, configure_root, configure_toplevel, apply_theme,
+                          load_theme_preference, save_theme_preference, resolve_theme)
 from lib.ToolTip import ToolTip
 
 Image, ImageTk = import_PIL()
@@ -42,6 +43,7 @@ def _delete_worker(records, events):
 class QQCleanerApp:
     def __init__(self, root):
         self.root = configure_root(root)
+        self.root.app = self
         self.lang = 'zh'  # Default language is Chinese
         self._deletion_active = False
         self._operation_active = False
@@ -56,6 +58,8 @@ class QQCleanerApp:
         self.discovery_diagnostics = []
         self.scan_errors = []
         self.media_files = {}
+        self.theme_preference = StringVar(master=self.root, value=load_theme_preference())
+        self._toplevels = set()
 
         # --- Data Storage ---
         self.file_data = defaultdict(lambda: defaultdict(lambda: {'size': 0, 'paths': []}))
@@ -79,6 +83,86 @@ class QQCleanerApp:
         self.lang = lang_code
         self.update_ui_language()
 
+    def register_toplevel(self, window):
+        if not hasattr(self, '_toplevels'):
+            self._toplevels = set()
+        self._toplevels.add(window)
+        window.bind('<Destroy>', lambda event, w=window: self._unregister_toplevel(w)
+                    if event.widget is w else None, add='+')
+
+    def _unregister_toplevel(self, window):
+        getattr(self, '_toplevels', set()).discard(window)
+
+    def _refresh_window_colors(self, window):
+        palette = COLORS
+        import tkinter
+        def visit(widget):
+            try:
+                if isinstance(widget, Menu):
+                    widget.configure(background=palette['surface'], foreground=palette['text'],
+                                     activebackground=palette['selection'], activeforeground=palette['text'])
+                    for index in range(widget.index('end') + 1 if widget.index('end') is not None else 0):
+                        try:
+                            submenu = widget.nametowidget(widget.entrycget(index, 'menu'))
+                        except (TclError, KeyError):
+                            continue
+                        visit(submenu)
+                elif isinstance(widget, tkinter.Widget):
+                    options = widget.keys()
+                    values = {}
+                    for option, color in (('background', palette['background']),
+                                          ('bg', palette['background']),
+                                          ('foreground', palette['text']), ('fg', palette['text']),
+                                          ('highlightbackground', palette['border']),
+                                          ('insertbackground', palette['text'])):
+                        if option in options:
+                            values[option] = color
+                    if isinstance(widget, (Text,)):
+                        values.update(background=palette['surface'], foreground=palette['text'])
+                    if values:
+                        widget.configure(**values)
+            except (TclError, RuntimeError):
+                return
+            try:
+                children = widget.winfo_children()
+            except TclError:
+                return
+            for child in children:
+                visit(child)
+        visit(window)
+        try:
+            menu_name = window.cget('menu')
+        except TclError:
+            menu_name = ''
+        if menu_name:
+            try:
+                visit(window.nametowidget(menu_name))
+            except (TclError, KeyError):
+                pass
+        menus = [getattr(self, 'tree_menu', None)]
+        menus.extend(getattr(window, '_qq_cleaner_menus', ()))
+        for menu in menus:
+            if menu is not None:
+                visit(menu)
+
+    def set_theme_preference(self, preference: str) -> None:
+        save_failed = False
+        try:
+            save_theme_preference(preference)
+        except OSError:
+            save_failed = True
+        self.theme_preference.set(preference)
+        apply_theme(self.root, resolve_theme(preference))
+        self._refresh_window_colors(self.root)
+        for window in tuple(getattr(self, '_toplevels', ())):
+            try:
+                if window.winfo_exists():
+                    self._refresh_window_colors(window)
+            except TclError:
+                self._unregister_toplevel(window)
+        if save_failed:
+            messagebox.showwarning(self._('theme_menu'), self._('theme_save_warning'), parent=self.root)
+
     def setup_ui(self):
         """Initialize the GUI application."""
         # --- Menu Bar ---
@@ -88,6 +172,14 @@ class QQCleanerApp:
         menubar.add_cascade(label=self._('language_menu'), menu=language_menu)
         language_menu.add_command(label="中文", command=lambda: self.set_language('zh'))
         language_menu.add_command(label="English", command=lambda: self.set_language('en'))
+        self.theme_menu = Menu(menubar, tearoff=0)
+        menubar.add_cascade(label=self._('theme_menu'), menu=self.theme_menu)
+        self._theme_menu_index = menubar.index('end')
+        for index, preference in enumerate(('auto', 'light', 'dark')):
+            self.theme_menu.add_radiobutton(label=self._('theme_' + preference),
+                                             variable=self.theme_preference, value=preference,
+                                             command=lambda p=preference: self.set_theme_preference(p))
+        self.menubar = menubar
         
         self.root.minsize(960, 560)
         self.root.configure(padx=0, pady=0)
@@ -198,7 +290,10 @@ class QQCleanerApp:
         """Update all text elements in the UI to the current language."""
         self.root.title(self._('window_title'))
         self.title_label.config(text=self._('window_title'))
-        self.root.nametowidget(self.root.cget('menu')).entryconfig(1, label=self._('language_menu'))
+        self.menubar.entryconfig(0, label=self._('language_menu'))
+        self.menubar.entryconfig(self._theme_menu_index, label=self._('theme_menu'))
+        for index, preference in enumerate(('auto', 'light', 'dark')):
+            self.theme_menu.entryconfig(index, label=self._('theme_' + preference))
         
         self.folder_label.config(text=self._('folder_label'))
         self.select_folder_button.config(text=self._('select_folder_btn'))
@@ -288,6 +383,7 @@ class QQCleanerApp:
             return
         top = Toplevel(self.root)
         configure_toplevel(top)
+        self.register_toplevel(top)
         top.title(self._('source_details_title'))
         top.transient(self.root)
         top.geometry('760x420')

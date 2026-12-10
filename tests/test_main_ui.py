@@ -5,6 +5,51 @@ import unittest
 
 
 class MainUITests(unittest.TestCase):
+    def test_theme_menu_persists_applies_and_refreshes_registered_windows(self):
+        script = """
+import tkinter as tk
+from unittest import mock
+from lib import ui_theme
+from lib.QQCleanerApp import QQCleanerApp
+
+root = tk.Tk()
+root.withdraw()
+try:
+    app = QQCleanerApp(root)
+    window = tk.Toplevel(root)
+    label = tk.Label(window, text='Open window')
+    label.pack()
+    app.register_toplevel(window)
+    with mock.patch('lib.QQCleanerApp.save_theme_preference') as save:
+        app.set_theme_preference('dark')
+    save.assert_called_once_with('dark')
+    assert ui_theme.COLORS['background'] == '#171717'
+    assert root.cget('background') == ui_theme.COLORS['background']
+    assert window.cget('background') == ui_theme.COLORS['background']
+    assert label.cget('background') == ui_theme.COLORS['background']
+    assert app.theme_preference.get() == 'dark'
+    app.set_language('en')
+    assert app.theme_menu.entrycget(0, 'label') == 'Follow system'
+    assert app.theme_menu.entrycget(1, 'label') == 'Light'
+    assert app.theme_menu.entrycget(2, 'label') == 'Dark'
+    app.set_language('zh')
+    assert app.theme_menu.entrycget(0, 'label') == '跟随系统'
+    assert app.theme_menu.entrycget(1, 'label') == '浅色'
+    assert app.theme_menu.entrycget(2, 'label') == '深色'
+    with mock.patch('lib.QQCleanerApp.save_theme_preference', side_effect=OSError('read only')), \
+            mock.patch('lib.QQCleanerApp.messagebox.showwarning') as warning:
+        app.set_theme_preference('light')
+    warning.assert_called_once()
+    assert ui_theme.COLORS['background'] == '#f3f5f8'
+    assert app.theme_preference.get() == 'light'
+finally:
+    root.destroy()
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=15
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_long_source_does_not_push_controls_outside_minimum_window(self):
         script = """
 import tkinter as tk

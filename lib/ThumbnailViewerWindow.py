@@ -39,6 +39,9 @@ class ThumbnailViewerWindow:
         
         self.top = Toplevel(parent)
         configure_toplevel(self.top)
+        register = getattr(app, 'register_toplevel', None)
+        if callable(register):
+            register(self.top)
         self.top.title(self.app._('thumb_viewer_title', self.year, self.month))
         self.top.minsize(800, 600)
         self.top.transient(parent)
@@ -137,6 +140,7 @@ class ThumbnailViewerWindow:
 
         # --- Context Menu ---
         self.context_menu = Menu(self.top, tearoff=0)
+        self.top._qq_cleaner_menus = (self.context_menu,)
         # Menu entries are rebuilt on each popup to reflect selection state.
         self.clicked_image_path = None
 

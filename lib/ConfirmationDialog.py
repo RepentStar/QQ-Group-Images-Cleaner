@@ -97,6 +97,9 @@ class ConfirmationDialog:
         
         self.top = Toplevel(parent)
         configure_toplevel(self.top)
+        register = getattr(app, 'register_toplevel', None)
+        if callable(register):
+            register(self.top)
         self.top.title(self.app._('confirm_delete_title'))
         self.top.transient(parent)
         self.top.grab_set()
