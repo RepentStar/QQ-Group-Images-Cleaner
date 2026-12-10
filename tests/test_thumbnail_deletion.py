@@ -546,6 +546,18 @@ class ThumbnailDeletionTests(unittest.TestCase):
             self.assertNotEqual(range_message, month_message)
             self.assertIn('4', month_message)
 
+    def test_multiple_month_confirmation_states_month_and_file_counts_in_both_languages(self):
+        from lib.ConfirmationDialog import confirmation_message
+        from lib.QQCleanerApp import QQCleanerApp
+        app = QQCleanerApp.__new__(QQCleanerApp)
+        for language, months, files in (('zh', '2 个月份', '7 个文件'),
+                                        ('en', '2 selected months', '7 files')):
+            app.lang = language
+            message = confirmation_message(app, 2026, 3, 7, 'confirm_delete_months_msg',
+                                           month_count=2)
+            self.assertIn(months, message)
+            self.assertIn(files, message)
+
 
 def _run_tk_until(root, condition, time_module):
     deadline = time_module.time() + 5

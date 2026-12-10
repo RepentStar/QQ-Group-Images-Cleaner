@@ -14,6 +14,31 @@ from lib.ui_theme import COLORS, configure_root, configure_toplevel
 
 
 class UIThemeTests(unittest.TestCase):
+    def test_combobox_destroy_handler_unsubscribes_theme_callback(self):
+        script = """
+import tkinter as tk
+from tkinter import ttk
+from lib import ui_theme
+from ttkbootstrap.publisher import Publisher
+
+root = tk.Tk()
+root.withdraw()
+try:
+    ui_theme.configure_root(root)
+    combo = ttk.Combobox(root)
+    combo_path = str(combo)
+    combo.configure(values=('one', 'two'))
+    assert combo_path in Publisher._Publisher__subscribers
+    combo.destroy()
+    root.update_idletasks()
+    assert combo_path not in Publisher._Publisher__subscribers
+finally:
+    root.destroy()
+"""
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True,
+                                text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_windows_chrome_uses_dark_dwm_attribute(self):
         calls = []
 

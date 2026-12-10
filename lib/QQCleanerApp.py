@@ -292,6 +292,7 @@ class QQCleanerApp:
         self.tree.bind("<Double-1>", self.on_tree_double_click)
         self.tree.bind("<Button-3>", self.on_tree_right_click)
         self._context_month = None
+        self._context_months = []
         self.tree_menu = Menu(self.root, tearoff=0)
         self.tree_menu.add_command(label="", command=self.tree_delete_month)
         bottom_frame = ttk.Frame(app_frame, style='App.TFrame')
@@ -653,6 +654,8 @@ class QQCleanerApp:
 
     def update_treeview(self):
         """Clear and repopulate the treeview with the latest file data."""
+        self._context_month = None
+        self._context_months = []
         if hasattr(self, 'media_files'):
             self.rebuild_file_data()
         for item in self.tree.get_children():
@@ -690,7 +693,7 @@ class QQCleanerApp:
                 print(f"Could not parse year/month from tags: {tags}")
 
     def on_tree_right_click(self, event):
-        """Show context menu for a month node to delete the whole month."""
+        """Show a month deletion action scoped to the clicked tree selection."""
         if self._operation_active:
             return
         item_id = self.tree.identify_row(event.y)
@@ -704,11 +707,42 @@ class QQCleanerApp:
             year, month = int(tags[0]), int(tags[1])
         except (ValueError, IndexError):
             return
-        paths = self.file_data.get(year, {}).get(month, {}).get('paths', [])
-        if not paths:
+        if not self.file_data.get(year, {}).get(month, {}).get('paths'):
             return
-        self._context_month = (year, month)
-        self.tree_menu.entryconfig(0, label=self._('context_delete_month', year, f"{month:02d}", len(paths)))
+
+        selection = list(self.tree.selection())
+        if item_id not in selection:
+            selection = [item_id]
+            self.tree.selection_set(item_id)
+
+        months = []
+        for selected_id in selection:
+            selected_tags = self.tree.item(selected_id).get('tags')
+            if not selected_tags or len(selected_tags) != 2:
+                continue
+            try:
+                selected_year, selected_month = int(selected_tags[0]), int(selected_tags[1])
+            except (ValueError, IndexError):
+                continue
+            if self.file_data.get(selected_year, {}).get(selected_month, {}).get('paths'):
+                pair = (selected_year, selected_month)
+                if pair not in months:
+                    months.append(pair)
+
+        if not months:
+            return
+        self._context_months = months
+        self._context_month = months[0] if len(months) == 1 else None
+        paths = list(dict.fromkeys(
+            path for selected_year, selected_month in months
+            for path in self.file_data[selected_year][selected_month]['paths']))
+        if len(months) == 1:
+            selected_year, selected_month = months[0]
+            label = self._('context_delete_month', selected_year,
+                           f"{selected_month:02d}", len(paths))
+        else:
+            label = self._('context_delete_selected_months', len(months), len(paths))
+        self.tree_menu.entryconfig(0, label=label)
         self.tree_menu.tk_popup(event.x_root, event.y_root)
 
     def get_deletion_records(self, paths):
@@ -738,11 +772,24 @@ class QQCleanerApp:
                       len(records), sum(r.size for r in records))
 
     def tree_delete_month(self):
-        if not self._context_month or getattr(self, '_deletion_active', False) or getattr(self, '_operation_active', False):
+        if getattr(self, '_deletion_active', False) or getattr(self, '_operation_active', False):
             return
-        year, month = self._context_month
-        paths = list(self.file_data.get(year, {}).get(month, {}).get('paths', []))
-        self._confirm_deletion(year, month, paths, 'confirm_delete_month_msg')
+        months = list(getattr(self, '_context_months', ()) or ())
+        if not months and self._context_month:
+            months = [self._context_month]
+        months = [pair for pair in months
+                  if self.file_data.get(pair[0], {}).get(pair[1], {}).get('paths')]
+        paths = list(dict.fromkeys(
+            path for year, month in months
+            for path in self.file_data[year][month]['paths']))
+        if not months or not paths:
+            return
+        year, month = months[0]
+        if len(months) == 1:
+            self._confirm_deletion(year, month, paths, 'confirm_delete_month_msg')
+        else:
+            self._confirm_deletion(year, month, paths, 'confirm_delete_months_msg',
+                                   month_count=len(months))
 
     def start_delete(self):
         if getattr(self, '_deletion_active', False) or getattr(self, '_operation_active', False):
@@ -758,7 +805,7 @@ class QQCleanerApp:
                  if (y, m) <= (year, month) for path in data['paths']]
         self._confirm_deletion(year, month, paths, 'confirm_delete_msg')
 
-    def _confirm_deletion(self, year, month, paths, message_key):
+    def _confirm_deletion(self, year, month, paths, message_key, month_count=None):
         if not paths:
             self.status_label.config(text=self._('status_no_files'))
             return
@@ -772,6 +819,8 @@ class QQCleanerApp:
             self.set_operation_active(True)
         try:
             kwargs = {'message_key': message_key, 'total_file_count': len(records)}
+            if month_count is not None:
+                kwargs['month_count'] = month_count
             if modern:
                 kwargs['deletion_records'] = records
             dialog = ConfirmationDialog(self.root, self, year, month, confirmed_paths, **kwargs)

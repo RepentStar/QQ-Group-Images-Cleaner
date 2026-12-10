@@ -66,9 +66,12 @@ def file_card_text(app, data):
                       kind, os.path.basename(data['path']), data.get('size', 0))
 
 
-def confirmation_message(app, year, month, count=None, message_key='confirm_delete_msg'):
+def confirmation_message(app, year, month, count=None, message_key='confirm_delete_msg',
+                        month_count=None):
     if message_key == 'confirm_delete_selected_msg':
         return app._(message_key, count)
+    if message_key == 'confirm_delete_months_msg':
+        return app._(message_key, month_count, count)
     if message_key == 'confirm_delete_month_msg':
         if app.lang == 'zh':
             return app._(message_key, year, f"{month:02d}", count)
@@ -80,7 +83,7 @@ def confirmation_message(app, year, month, count=None, message_key='confirm_dele
 class ConfirmationDialog:
     """A custom dialog to confirm deletion with image previews."""
     def __init__(self, parent, app, year, month, image_paths, message_key='confirm_delete_msg',
-                 total_file_count=None, deletion_records=None):
+                 total_file_count=None, deletion_records=None, month_count=None):
         self.parent = parent
         self.app = app
         self.confirmed = False
@@ -109,7 +112,8 @@ class ConfirmationDialog:
 
         # Message
         count = total_file_count if total_file_count is not None else len(image_paths)
-        msg = confirmation_message(self.app, year, month, count, message_key)
+        msg = confirmation_message(self.app, year, month, count, message_key,
+                                   month_count=month_count)
         summary = getattr(app, 'deletion_summary', None)
         if callable(summary) and hasattr(app, 'media_files'):
             msg += '\n\n' + str(summary(list(self.deletion_records)))

@@ -5,6 +5,98 @@ import unittest
 
 
 class MainUITests(unittest.TestCase):
+    def test_destroyed_preview_combobox_does_not_break_theme_switch(self):
+        script = """
+import tkinter as tk
+from unittest import mock
+from lib.QQCleanerApp import QQCleanerApp
+from lib.ThumbnailViewerWindow import ThumbnailViewerWindow
+
+root = tk.Tk()
+root.withdraw()
+errors = []
+root.report_callback_exception = lambda *error: errors.append(error)
+try:
+    app = QQCleanerApp(root)
+    app.set_theme_preference('light')
+    with mock.patch.object(ThumbnailViewerWindow, 'load_image_data'):
+        viewer = ThumbnailViewerWindow(root, app, [], 2026, 3)
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+    comboboxes = [widget for widget in descendants(viewer.top)
+                  if widget.winfo_class() == 'TCombobox']
+    assert len(comboboxes) == 2, comboboxes
+    viewer.top.destroy()
+    app.set_theme_preference('dark')
+    assert errors == [], errors
+finally:
+    root.destroy()
+"""
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True,
+                                text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_month_context_menu_preserves_selected_months_and_targets_unselected_row(self):
+        script = """
+import tkinter as tk
+from types import SimpleNamespace
+from unittest import mock
+from lib.QQCleanerApp import QQCleanerApp
+
+root = tk.Tk()
+root.withdraw()
+try:
+    app = QQCleanerApp(root)
+    del app.media_files
+    app.file_data = {2026: {3: {'paths': ['march', 'shared'], 'size': 2},
+                            2: {'paths': ['february', 'shared'], 'size': 2},
+                            1: {'paths': ['january'], 'size': 1}}}
+    app.update_treeview()
+    year = app.tree.get_children()[0]
+    march, february, january = app.tree.get_children(year)
+    for language, plural, singular in (
+            ('zh', '删除选中的 2 个月份（共 3 个文件）', '删除此月份：2026-01（共 1 个文件）'),
+            ('en', 'Delete 2 selected months (3 files)', 'Delete this month: 2026-01 (1 files)')):
+        app.lang = language
+        app.tree.selection_set(year, march, february)
+        with mock.patch.object(app.tree, 'identify_row', return_value=february), \
+                mock.patch.object(app.tree_menu, 'tk_popup'):
+            app.on_tree_right_click(SimpleNamespace(y=0, x_root=0, y_root=0))
+        assert set(app.tree.selection()) == {year, march, february}
+        assert app.tree_menu.entrycget(0, 'label') == plural, app.tree_menu.entrycget(0, 'label')
+        captured = {}
+        class CancelledDialog:
+            def __init__(self, *args, **kwargs):
+                captured['paths'] = args[4]
+                captured.update(kwargs)
+                self.top, self.confirmed = object(), False
+        with mock.patch('lib.QQCleanerApp.ConfirmationDialog', CancelledDialog), \
+                mock.patch.object(root, 'wait_window'):
+            app.tree_delete_month()
+        assert set(captured['paths']) == {'march', 'february', 'shared'}, captured
+        assert len(captured['paths']) == 3, captured
+        assert captured['month_count'] == 2, captured
+        assert captured['total_file_count'] == 3, captured
+        assert captured['message_key'] == 'confirm_delete_months_msg', captured
+        with mock.patch.object(app.tree, 'identify_row', return_value=january), \
+                mock.patch.object(app.tree_menu, 'tk_popup'):
+            app.on_tree_right_click(SimpleNamespace(y=0, x_root=0, y_root=0))
+        assert app.tree.selection() == (january,), app.tree.selection()
+        assert app.tree_menu.entrycget(0, 'label') == singular
+        with mock.patch('lib.QQCleanerApp.ConfirmationDialog', CancelledDialog), \
+                mock.patch.object(root, 'wait_window'):
+            app.tree_delete_month()
+        assert captured['paths'] == ['january'], captured
+        assert captured['message_key'] == 'confirm_delete_month_msg', captured
+finally:
+    root.destroy()
+"""
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True,
+                                text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_theme_menu_persists_applies_and_refreshes_registered_windows(self):
         script = """
 import tkinter as tk

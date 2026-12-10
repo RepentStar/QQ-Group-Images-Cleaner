@@ -158,6 +158,20 @@ def configure_root(root):
     return root
 
 
+def _install_combobox_theme_cleanup(root):
+    """Remove ttkbootstrap's global theme callback when a Combobox is destroyed."""
+    if getattr(root, "_qq_cleaner_combobox_cleanup", False):
+        return
+
+    from ttkbootstrap.publisher import Publisher
+
+    def unsubscribe(event):
+        Publisher.unsubscribe(str(event.widget))
+
+    root.bind_class("TCombobox", "<Destroy>", unsubscribe, add="+")
+    root._qq_cleaner_combobox_cleanup = True
+
+
 def configure_toplevel(window):
     """Set a matching background and ensure shared styles exist for a window.
 
@@ -252,6 +266,7 @@ def resolve_theme(preference: str, system_theme: str = None) -> str:
 def apply_theme(root, theme: str) -> None:
     """Apply the selected palette to a root window and shared ttk styles."""
     global _ACTIVE_THEME
+    _install_combobox_theme_cleanup(root)
     _ACTIVE_THEME = "dark" if theme == "dark" else "light"
     COLORS.clear()
     COLORS.update(_DARK_COLORS if _ACTIVE_THEME == "dark" else _LIGHT_COLORS)
