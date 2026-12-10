@@ -4,9 +4,10 @@ import queue
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk, BooleanVar, StringVar, Menu, Text, Toplevel, W, E, N, S, simpledialog
+from tkinter import filedialog, messagebox, ttk, BooleanVar, StringVar, Menu, Text, Toplevel, W, E, N, S
 from lib.ImportCheck import import_PIL
 from lib.ConfirmationDialog import ConfirmationDialog
+from lib.QQNumberDialog import QQNumberDialog
 from lib.ThumbnailViewerWindow import ThumbnailViewerWindow
 from lib.i18n import I18N_STRINGS
 from lib.ui_theme import COLORS, configure_root, configure_toplevel
@@ -245,7 +246,9 @@ class QQCleanerApp:
         """Discover NTQQ and legacy sources for an ASCII account number."""
         if self._operation_active:
             return
-        qq_number = simpledialog.askstring(self._('qq_number_title'), self._('prompt_qq_number'), parent=self.root)
+        qq_number = QQNumberDialog(self.root, self._('qq_number_title'),
+                                   self._('prompt_qq_number'), self._('ok_btn'),
+                                   self._('cancel_btn')).result
         if qq_number is None:
             return
         if not qq_number or any(char not in '0123456789' for char in qq_number):

@@ -3,6 +3,7 @@ import tempfile
 import threading
 import tkinter as tk
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from lib.QQCleanerApp import QQCleanerApp
@@ -83,11 +84,11 @@ class NTQQAppTests(unittest.TestCase):
 
     def test_auto_discovery_accepts_ascii_account_and_rejects_unicode_digits(self):
         source = self.source('C:/account')
-        with patch('lib.QQCleanerApp.simpledialog.askstring', return_value='12345'), \
+        with patch('lib.QQCleanerApp.QQNumberDialog', return_value=SimpleNamespace(result='12345')), \
                 patch('lib.qq_storage.discover_sources', return_value=DiscoveryResult([source], [])):
             self.app.auto_select_folder()
         self.assertEqual(self.app.selected_source, source)
-        with patch('lib.QQCleanerApp.simpledialog.askstring', return_value='１２３'), \
+        with patch('lib.QQCleanerApp.QQNumberDialog', return_value=SimpleNamespace(result='１２３')), \
                 patch('lib.qq_storage.discover_sources') as discover, \
                 patch('lib.QQCleanerApp.messagebox.showerror'):
             self.app.auto_select_folder()
@@ -96,7 +97,7 @@ class NTQQAppTests(unittest.TestCase):
     def test_auto_discovery_reuses_selected_data_root_for_another_account(self):
         source = self.source('C:/custom/12345')
         self.app.apply_discovery(DiscoveryResult([source], []))
-        with patch('lib.QQCleanerApp.simpledialog.askstring', return_value='67890'), \
+        with patch('lib.QQCleanerApp.QQNumberDialog', return_value=SimpleNamespace(result='67890')), \
                 patch('lib.qq_storage.discover_sources', return_value=DiscoveryResult([source], [])) as discover:
             self.app.auto_select_folder()
         self.assertEqual(discover.call_args.kwargs['roots'], [str(Path('C:/custom'))])
