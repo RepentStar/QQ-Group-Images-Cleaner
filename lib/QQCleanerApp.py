@@ -1,6 +1,7 @@
 import os
 import threading
 import queue
+import weakref
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
@@ -43,7 +44,7 @@ def _delete_worker(records, events):
 class QQCleanerApp:
     def __init__(self, root):
         self.root = configure_root(root)
-        self.root.app = self
+        self.root.app = weakref.proxy(self)
         self.lang = 'zh'  # Default language is Chinese
         self._deletion_active = False
         self._operation_active = False

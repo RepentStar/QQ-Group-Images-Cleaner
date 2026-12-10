@@ -50,6 +50,31 @@ finally:
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_root_app_link_does_not_retain_app_and_registers_windows(self):
+        script = """
+import gc
+import tkinter as tk
+import weakref
+from lib.QQCleanerApp import QQCleanerApp
+
+root = tk.Tk()
+root.withdraw()
+app = QQCleanerApp(root)
+app_ref = weakref.ref(app)
+window = tk.Toplevel(root)
+root.app.register_toplevel(window)
+assert window in app._toplevels
+root.destroy()
+del app
+gc.collect()
+assert app_ref() is None
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True,
+            cwd=Path(__file__).resolve().parents[1], timeout=15
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_long_source_does_not_push_controls_outside_minimum_window(self):
         script = """
 import tkinter as tk
