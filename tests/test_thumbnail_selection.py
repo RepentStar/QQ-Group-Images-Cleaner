@@ -23,6 +23,44 @@ class ThumbnailSelectionTests(unittest.TestCase):
         self.viewer._apply_selection('old.jpg', event=SimpleNamespace(state=0x4))
         self.assertEqual(self.viewer.selected_paths, {'one.jpg'})
 
+    def test_plain_click_sets_anchor_and_shift_selects_in_page_order(self):
+        self.viewer.images_on_page = [{'path': p} for p in ('old.jpg', 'one.jpg', 'two.jpg')]
+        self.viewer._apply_selection('old.jpg', SimpleNamespace(state=0))
+        self.viewer._apply_selection('two.jpg', SimpleNamespace(state=0x1))
+        self.assertEqual(self.viewer.selected_paths, {'old.jpg', 'one.jpg', 'two.jpg'})
+        self.assertEqual(self.viewer._selection_anchor, 'old.jpg')
+
+    def test_ctrl_shift_adds_range_and_missing_anchor_selects_target(self):
+        self.viewer.images_on_page = [{'path': p} for p in ('old.jpg', 'one.jpg', 'two.jpg')]
+        self.viewer._selection_anchor = 'one.jpg'
+        self.viewer.selected_paths = {'old.jpg'}
+        self.viewer._apply_selection('two.jpg', SimpleNamespace(state=0x5))
+        self.assertEqual(self.viewer.selected_paths, {'old.jpg', 'one.jpg', 'two.jpg'})
+        self.viewer._selection_anchor = 'off-page.jpg'
+        self.viewer._apply_selection('one.jpg', SimpleNamespace(state=0x1))
+        self.assertEqual(self.viewer.selected_paths, {'one.jpg'})
+        self.assertEqual(self.viewer._selection_anchor, 'one.jpg')
+
+    def test_ctrl_click_moves_anchor_and_can_deselect_target(self):
+        self.viewer.images_on_page = [{'path': p} for p in ('old.jpg', 'one.jpg', 'two.jpg')]
+        self.viewer._apply_selection('one.jpg', SimpleNamespace(state=0x4))
+        self.assertEqual(self.viewer._selection_anchor, 'one.jpg')
+        self.viewer._apply_selection('one.jpg', SimpleNamespace(state=0x4))
+        self.assertNotIn('one.jpg', self.viewer.selected_paths)
+
+    def test_selection_gesture_does_not_rebuild_view_and_identical_box_is_noop(self):
+        self.viewer.images_on_page = [{'path': p} for p in ('old.jpg', 'one.jpg', 'two.jpg')]
+        self.viewer.update_view = lambda *args, **kwargs: self.fail('selection rebuilt view')
+        self.viewer.selection_label = _Control()
+        self.viewer.delete_button = _Control()
+        self.viewer.app = _SelectionApp()
+        self.viewer._apply_selection('one.jpg', SimpleNamespace(state=0))
+        calls = []
+        self.viewer.thumb_frames['one.jpg'].configure = lambda **kwargs: calls.append(kwargs)
+        self.viewer._update_selection_controls = lambda: calls.append('controls')
+        self.viewer._highlight_intersecting(19, -1, 31, 11)
+        self.assertEqual(calls, [])
+
     def test_right_click_selected_item_preserves_group(self):
         self.viewer.selected_paths = {'old.jpg', 'one.jpg'}
         self.viewer._select_context_target('one.jpg')
@@ -64,9 +102,11 @@ class ThumbnailSelectionTests(unittest.TestCase):
         self.viewer.current_page = 1
         self.viewer.total_pages = 2
         self.viewer.update_view = lambda: None
+        self.viewer._selection_anchor = 'old.jpg'
         self.viewer.change_page(1)
         self.assertEqual(self.viewer.current_page, 2)
         self.assertEqual(self.viewer.selected_paths, set())
+        self.assertIsNone(self.viewer._selection_anchor)
 
     def test_page_size_change_clears_selection(self):
         self.viewer.current_page = 3
@@ -74,12 +114,15 @@ class ThumbnailSelectionTests(unittest.TestCase):
         self.viewer.selection_label = _Control()
         self.viewer.delete_button = _Control()
         self.viewer.app = _SelectionApp()
+        self.viewer.all_images = [{'path': 'one.jpg'}]
+        self.viewer._selection_anchor = 'one.jpg'
         self.viewer.update_view = lambda: None
         self.viewer._on_page_size_change()
         self.assertEqual(self.viewer.current_page, 1)
         self.assertEqual(self.viewer.selected_paths, set())
         self.assertEqual(self.viewer.selection_label.text, 'Selected: 0')
         self.assertEqual(self.viewer.delete_button.state, 'disabled')
+        self.assertIsNone(self.viewer._selection_anchor)
 
     def test_selection_click_refreshes_count_and_delete_state(self):
         self.viewer.selection_label = _Control()

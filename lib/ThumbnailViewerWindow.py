@@ -52,6 +52,8 @@ class ThumbnailViewerWindow:
         self.thumb_labels = {} # path -> Label widget
         self.thumb_frames = {} # path -> Frame widget
         self.selected_paths = set() # path -> selected on current page
+        self._selection_anchor = None
+        self.page_groups = []
         self._drag_anchor = None
         self._selection_box = None
         self._binding_ids = {}
@@ -237,8 +239,24 @@ class ThumbnailViewerWindow:
             
         self.all_images.sort(key=lambda x: x[key_func], reverse=reverse)
         self.current_page = 1
+        self._selection_anchor = None
         self._clear_all_selection()
+        self._build_page_groups()
         self.update_view()
+
+    def _build_page_groups(self):
+        try:
+            per_page = int(self.items_per_page.get())
+        except (AttributeError, ValueError):
+            per_page = 20
+        per_page = max(1, per_page)
+        images = getattr(self, 'all_images', [])
+        self.page_groups = [images[index:index + per_page]
+                            for index in range(0, len(images), per_page)]
+
+    def _trim_trailing_empty_pages(self):
+        while self.page_groups and not self.page_groups[-1]:
+            self.page_groups.pop()
 
     def update_view(self, force_reload=True, preserve_selection=False):
         """Clears and repopulates the thumbnail view for the current page."""
@@ -260,14 +278,12 @@ class ThumbnailViewerWindow:
         except ValueError:
             per_page = 20
         
-        total_items = len(self.all_images)
-        self.total_pages = (total_items + per_page - 1) // per_page
-        if self.total_pages == 0: self.total_pages = 1
+        if not hasattr(self, 'page_groups') or (self.all_images and not self.page_groups):
+            self._build_page_groups()
+        self.total_pages = max(1, len(self.page_groups))
         self.current_page = max(1, min(getattr(self, 'current_page', 1), self.total_pages))
-
-        start_index = (self.current_page - 1) * per_page
-        end_index = start_index + per_page
-        self.images_on_page = self.all_images[start_index:end_index]
+        self.images_on_page = (self.page_groups[self.current_page - 1]
+                               if self.page_groups else [])
 
         self.update_page_controls()
         
@@ -341,14 +357,17 @@ class ThumbnailViewerWindow:
         new_page = self.current_page + delta
         if 1 <= new_page <= self.total_pages:
             self.current_page = new_page
+            self._selection_anchor = None
             self._clear_all_selection()
             self._update_selection_controls()
             self.update_view()
 
     def _on_page_size_change(self, event=None):
         self.current_page = 1
+        self._selection_anchor = None
         self._clear_all_selection()
         self._update_selection_controls()
+        self._build_page_groups()
         self.update_view()
 
     def _update_selection_controls(self):
@@ -380,6 +399,8 @@ class ThumbnailViewerWindow:
         self._wheel_binding_id = None
         self._drag_anchor = None
         self._selection_box = None
+        self._selection_anchor = None
+        self.page_groups = []
         # Finalize Tk-owned objects here, not during a later worker GC cycle.
         if hasattr(self, 'photo_references'):
             self.photo_references.clear()
@@ -466,6 +487,9 @@ class ThumbnailViewerWindow:
         self._replace_selection(selection)
 
     def _replace_selection(self, paths):
+        paths = set(paths)
+        if paths == self.selected_paths:
+            return
         for path in self.selected_paths - paths:
             self._clear_selection_style(path)
         for path in paths - self.selected_paths:
@@ -474,17 +498,33 @@ class ThumbnailViewerWindow:
         self._update_selection_controls()
 
     def _apply_selection(self, path, event=None):
-        """Apply plain-click replacement or Ctrl-click membership toggle."""
-        if event is not None and event.state & 0x4:
-            if path in self.selected_paths:
-                self.selected_paths.discard(path)
-                self._clear_selection_style(path)
-            else:
-                self.selected_paths.add(path)
-                self._apply_selection_style(path)
-            self._update_selection_controls()
-        else:
+        """Apply click selection gestures using this page's display order."""
+        state = getattr(event, 'state', 0) if event is not None else 0
+        ctrl, shift = bool(state & 0x4), bool(state & 0x1)
+        if not ctrl and not shift:
             self._replace_selection({path})
+            self._selection_anchor = path
+            return
+        if ctrl and not shift:
+            if path in self.selected_paths:
+                self._replace_selection(self.selected_paths - {path})
+            else:
+                self._replace_selection(self.selected_paths | {path})
+            self._selection_anchor = path
+            return
+        ordered = [item['path'] for item in getattr(self, 'images_on_page', [])]
+        if path not in ordered:
+            return
+        anchor = getattr(self, '_selection_anchor', None)
+        if anchor not in ordered:
+            self._replace_selection({path})
+            self._selection_anchor = path
+            return
+        first, last = sorted((ordered.index(anchor), ordered.index(path)))
+        selection = set(ordered[first:last + 1])
+        if ctrl:
+            selection |= self.selected_paths
+        self._replace_selection(selection)
 
     def _apply_selection_style(self, path):
         frame = self.thumb_frames.get(path)
@@ -497,6 +537,8 @@ class ThumbnailViewerWindow:
             frame.configure(highlightbackground=COLORS['border'], highlightcolor=COLORS['border'])
 
     def _clear_all_selection(self):
+        if not self.selected_paths:
+            return
         for path in list(self.selected_paths):
             self._clear_selection_style(path)
         self.selected_paths.clear()
@@ -621,8 +663,12 @@ class ThumbnailViewerWindow:
                 file_data.pop(year)
         failed = set(result.failed)
         self.selected_paths.intersection_update(failed)
-        self.all_images = [img for img in self.all_images if img['path'] not in succeeded]
-        self.images_on_page = [img for img in self.images_on_page if img['path'] not in succeeded]
+        if not hasattr(self, 'page_groups') or not self.page_groups:
+            self._build_page_groups()
+        self.page_groups = [[img for img in group if img['path'] not in succeeded]
+                            for group in self.page_groups]
+        self._trim_trailing_empty_pages()
+        self.all_images = [img for group in self.page_groups for img in group]
         for path in result.succeeded:
             self.thumb_labels.pop(path, None)
             self.thumb_frames.pop(path, None)
@@ -637,10 +683,10 @@ class ThumbnailViewerWindow:
             per_page = int(self.items_per_page.get())
         except (AttributeError, ValueError):
             per_page = 20
-        self.total_pages = max(1, (len(self.all_images) + per_page - 1) // per_page)
+        self.total_pages = max(1, len(self.page_groups))
         self.current_page = max(1, min(getattr(self, 'current_page', 1), self.total_pages))
-        start = (self.current_page - 1) * per_page
-        self.images_on_page = self.all_images[start:start + per_page]
+        self.images_on_page = (self.page_groups[self.current_page - 1]
+                               if self.page_groups else [])
         self.selected_paths = failed.intersection(img['path'] for img in self.images_on_page)
         if not getattr(self, '_close_requested', False):
             self.update_view(preserve_selection=True)

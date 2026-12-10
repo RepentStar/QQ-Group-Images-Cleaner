@@ -178,6 +178,59 @@ class ThumbnailDeletionTests(unittest.TestCase):
         viewer._finish_selected_deletion(DeletionResult(['one.jpg'], []))
         self.assertEqual((viewer.current_page, viewer.total_pages, viewer.images_on_page), (1, 1, []))
 
+    def test_deletion_keeps_vacancy_in_page_group_and_trims_trailing_groups(self):
+        viewer = _viewer_for_finish([{'path': p} for p in 'abcde'], [])
+        viewer.items_per_page = type('Var', (), {'get': lambda self: '2'})()
+        viewer.page_groups = [[{'path': 'a'}, {'path': 'b'}],
+                              [{'path': 'c'}, {'path': 'd'}], [{'path': 'e'}]]
+        viewer.current_page = 1
+        viewer._finish_selected_deletion(DeletionResult(['a'], []))
+        self.assertEqual([[x['path'] for x in group] for group in viewer.page_groups],
+                         [['b'], ['c', 'd'], ['e']])
+        viewer.page_groups = [[{'path': 'b'}], [], [{'path': 'e'}]]
+        viewer._finish_selected_deletion(DeletionResult(['e'], []))
+        self.assertEqual([[x['path'] for x in group] for group in viewer.page_groups], [['b']])
+
+    def test_failed_deletion_stays_in_original_page_and_middle_group_is_retained(self):
+        viewer = _viewer_for_finish([{'path': p} for p in 'abcd'], [])
+        viewer.items_per_page = type('Var', (), {'get': lambda self: '2'})()
+        viewer.page_groups = [[{'path': 'a'}, {'path': 'b'}], [], [{'path': 'd'}]]
+        viewer.current_page = 3
+        with patch('lib.ThumbnailViewerWindow.messagebox.showerror'):
+            viewer._finish_selected_deletion(DeletionResult([], ['d']))
+        self.assertEqual([[x['path'] for x in group] for group in viewer.page_groups],
+                         [['a', 'b'], [], ['d']])
+        self.assertEqual(viewer.images_on_page, [{'path': 'd'}])
+
+    def test_page_group_builder_partitions_by_page_size(self):
+        viewer = ThumbnailViewerWindow.__new__(ThumbnailViewerWindow)
+        viewer.all_images = [{'path': p} for p in 'abcde']
+        viewer.items_per_page = type('Var', (), {'get': lambda self: '2'})()
+        viewer._build_page_groups()
+        self.assertEqual([[x['path'] for x in group] for group in viewer.page_groups],
+                         [['a', 'b'], ['c', 'd'], ['e']])
+
+    def test_page_size_and_sort_changes_repartition_groups(self):
+        viewer = ThumbnailViewerWindow.__new__(ThumbnailViewerWindow)
+        viewer.all_images = [{'path': 'a', 'time': 1, 'size': 1},
+                             {'path': 'b', 'time': 2, 'size': 2},
+                             {'path': 'c', 'time': 3, 'size': 3}]
+        viewer.items_per_page = type('Var', (), {'get': lambda self: '2'})()
+        viewer.current_page = 1
+        viewer.selected_paths = set()
+        viewer.thumb_frames = {}
+        viewer.app = type('App', (), {'_': lambda self, key: key})()
+        viewer.sort_option = type('Var', (), {'get': lambda self: 'sort_time_asc'})()
+        viewer.update_view = lambda: None
+        viewer._update_selection_controls = lambda: None
+        viewer.sort_and_update()
+        self.assertEqual([[item['path'] for item in group] for group in viewer.page_groups],
+                         [['a', 'b'], ['c']])
+        viewer.items_per_page = type('Var', (), {'get': lambda self: '1'})()
+        viewer._on_page_size_change()
+        self.assertEqual([[item['path'] for item in group] for group in viewer.page_groups],
+                         [['a'], ['b'], ['c']])
+
     def test_worker_reports_progress_for_each_path(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = []
