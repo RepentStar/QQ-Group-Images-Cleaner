@@ -1,18 +1,21 @@
 import os
 import threading
 import queue
+import gc
 import weakref
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk, BooleanVar, StringVar, Menu, Text, Toplevel, W, E, N, S, TclError
+from tkinter import (filedialog, messagebox, ttk, BooleanVar, StringVar, Menu, Text,
+                     Toplevel, Frame, Menubutton, W, E, N, S, TclError)
 from lib.ImportCheck import import_PIL
 from lib.ConfirmationDialog import ConfirmationDialog
 from lib.QQNumberDialog import QQNumberDialog
 from lib.ThumbnailViewerWindow import ThumbnailViewerWindow
 from lib.i18n import I18N_STRINGS
 from lib.ui_theme import (COLORS, configure_root, configure_toplevel, apply_theme,
-                          load_theme_preference, save_theme_preference, resolve_theme)
+                          apply_window_chrome, load_theme_preference, save_theme_preference,
+                          resolve_theme)
 from lib.ToolTip import ToolTip
 
 Image, ImageTk = import_PIL()
@@ -22,12 +25,15 @@ def _scan_worker(targets, generation, events):
     """Filesystem work owns only immutable scope values and a plain queue."""
     from lib.media_scan import scan_targets
     from lib.media_types import ScanResult
+    if gc.isenabled():
+        gc.disable()
     try:
         result = scan_targets(targets, lambda current, total:
                              events.put(('scan_progress', generation, (current, total))))
     except Exception as error:
         result = ScanResult([], {}, [str(error)])
-    events.put(('scan_done', generation, result))
+    finally:
+        events.put(('scan_done', generation, result))
 
 
 def _delete_worker(records, events):
@@ -71,6 +77,7 @@ class QQCleanerApp:
         self.setup_ui()
         self.update_ui_language()
         self.set_operation_active(False)
+        self._refresh_window_colors(self.root)
         self.root.protocol('WM_DELETE_WINDOW', self._request_close)
         self.root.bind('<Destroy>', self._on_root_destroy, add='+')
         self._poll_id = self.root.after(40, self._poll_events)
@@ -96,6 +103,7 @@ class QQCleanerApp:
 
     def _refresh_window_colors(self, window):
         palette = COLORS
+        apply_window_chrome(window)
         import tkinter
         def visit(widget):
             try:
@@ -118,6 +126,13 @@ class QQCleanerApp:
                                           ('insertbackground', palette['text'])):
                         if option in options:
                             values[option] = color
+                    if widget in (getattr(self, 'menu_bar', None),
+                                  getattr(self, 'language_button', None),
+                                  getattr(self, 'theme_button', None)):
+                        if 'background' in options:
+                            values['background'] = palette['surface']
+                        if 'bg' in options:
+                            values['bg'] = palette['surface']
                     if isinstance(widget, (Text,)):
                         values.update(background=palette['surface'], foreground=palette['text'])
                     if values:
@@ -140,7 +155,8 @@ class QQCleanerApp:
                 visit(window.nametowidget(menu_name))
             except (TclError, KeyError):
                 pass
-        menus = [getattr(self, 'tree_menu', None)]
+        menus = [getattr(self, 'menubar', None), getattr(self, 'language_menu', None),
+                 getattr(self, 'theme_menu', None), getattr(self, 'tree_menu', None)]
         menus.extend(getattr(window, '_qq_cleaner_menus', ()))
         for menu in menus:
             if menu is not None:
@@ -168,19 +184,40 @@ class QQCleanerApp:
         """Initialize the GUI application."""
         # --- Menu Bar ---
         menubar = Menu(self.root)
-        self.root.config(menu=menubar)
-        language_menu = Menu(menubar, tearoff=0)
-        menubar.add_cascade(label=self._('language_menu'), menu=language_menu)
-        language_menu.add_command(label="中文", command=lambda: self.set_language('zh'))
-        language_menu.add_command(label="English", command=lambda: self.set_language('en'))
-        self.theme_menu = Menu(menubar, tearoff=0)
-        menubar.add_cascade(label=self._('theme_menu'), menu=self.theme_menu)
-        self._theme_menu_index = menubar.index('end')
+        app_ref = weakref.proxy(self)
+        self.menubar = menubar
+
+        self.menu_bar = Frame(self.root, background=COLORS['surface'], height=36,
+                              bd=0, highlightthickness=0)
+        self.menu_bar.pack(fill='x')
+        self.menu_bar.pack_propagate(False)
+        menu_button_options = {
+            'background': COLORS['surface'],
+            'foreground': COLORS['text'],
+            'activebackground': COLORS['selection'],
+            'activeforeground': COLORS['text'],
+            'relief': 'flat',
+            'borderwidth': 0,
+            'highlightthickness': 0,
+            'padx': 10,
+            'pady': 5,
+            'font': ('TkDefaultFont', 10),
+        }
+        self.language_button = Menubutton(self.menu_bar, text=self._('language_menu'),
+                                          **menu_button_options)
+        self.language_button.pack(side='left', fill='y')
+        self.language_menu = Menu(self.language_button, tearoff=0)
+        self.language_menu.add_command(label="中文", command=lambda app=app_ref: app.set_language('zh'))
+        self.language_menu.add_command(label="English", command=lambda app=app_ref: app.set_language('en'))
+        self.language_button.config(menu=self.language_menu)
+        self.theme_button = Menubutton(self.menu_bar, text=self._('theme_menu'), **menu_button_options)
+        self.theme_button.pack(side='left', fill='y')
+        self.theme_menu = Menu(self.theme_button, tearoff=0)
         for index, preference in enumerate(('auto', 'light', 'dark')):
             self.theme_menu.add_radiobutton(label=self._('theme_' + preference),
                                              variable=self.theme_preference, value=preference,
-                                             command=lambda p=preference: self.set_theme_preference(p))
-        self.menubar = menubar
+                                             command=lambda p=preference, app=app_ref: app.set_theme_preference(p))
+        self.theme_button.config(menu=self.theme_menu)
         
         self.root.minsize(960, 560)
         self.root.configure(padx=0, pady=0)
@@ -291,8 +328,8 @@ class QQCleanerApp:
         """Update all text elements in the UI to the current language."""
         self.root.title(self._('window_title'))
         self.title_label.config(text=self._('window_title'))
-        self.menubar.entryconfig(0, label=self._('language_menu'))
-        self.menubar.entryconfig(self._theme_menu_index, label=self._('theme_menu'))
+        self.language_button.config(text=self._('language_menu'))
+        self.theme_button.config(text=self._('theme_menu'))
         for index, preference in enumerate(('auto', 'light', 'dark')):
             self.theme_menu.entryconfig(index, label=self._('theme_' + preference))
         
@@ -508,7 +545,25 @@ class QQCleanerApp:
         self._closed = True
         if getattr(self, '_poll_id', None):
             self.root.after_cancel(self._poll_id)
+        self._release_tk_variables()
         self.root.destroy()
+
+    def _release_tk_variables(self):
+        for name in ('theme_preference', 'root_path', 'include_images', 'include_videos'):
+            variable = getattr(self, name, None)
+            if variable is None:
+                continue
+            try:
+                variable._tk.globalunsetvar(variable._name)
+            except (AttributeError, TclError):
+                pass
+            setattr(self, name, None)
+
+    def _restore_scan_gc(self):
+        if getattr(self, '_scan_gc_was_enabled', False):
+            gc.enable()
+            gc.collect()
+        self._scan_gc_was_enabled = False
 
     def _on_root_destroy(self, event):
         if event.widget is self.root:
@@ -519,6 +574,8 @@ class QQCleanerApp:
             if getattr(self, '_close_id', None):
                 self.root.after_cancel(self._close_id)
                 self._close_id = None
+            self._restore_scan_gc()
+            self._release_tk_variables()
 
     def start_scan(self):
         if self._operation_active or self._deletion_active:
@@ -529,12 +586,14 @@ class QQCleanerApp:
             return
         self.invalidate_results()
         self._scan_active = True
+        self._scan_gc_was_enabled = gc.isenabled()
         self.set_operation_active(True)
         self.status_label.config(text=self._('status_scanning'))
         self.progress.config(mode='determinate', value=0)
         threading.Thread(target=_scan_worker, args=(targets, self._scan_generation, self._events), daemon=True).start()
 
     def scan_thread(self, targets, generation):
+        self._scan_gc_was_enabled = gc.isenabled()
         _scan_worker(targets, generation, self._events)
 
     def _poll_events(self):
@@ -547,6 +606,8 @@ class QQCleanerApp:
             while True:
                 kind, generation, payload = self._events.get_nowait()
                 if kind.startswith('scan') and generation != self._scan_generation:
+                    if kind == 'scan_done':
+                        self._restore_scan_gc()
                     continue
                 if kind == 'scan_progress':
                     current, total = payload
@@ -575,6 +636,7 @@ class QQCleanerApp:
             data[column] += 1
 
     def finish_scan(self, result):
+        self._restore_scan_gc()
         self.media_files = {record.path: record for record in result.files}
         self.scan_errors = list(result.errors)
         self.rebuild_file_data()

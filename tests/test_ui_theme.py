@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import tkinter as tk
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from tkinter import ttk
 
@@ -13,6 +14,27 @@ from lib.ui_theme import COLORS, configure_root, configure_toplevel
 
 
 class UIThemeTests(unittest.TestCase):
+    def test_windows_chrome_uses_dark_dwm_attribute(self):
+        calls = []
+
+        class DwmApi:
+            def DwmSetWindowAttribute(self, hwnd, attribute, value, size):
+                calls.append((hwnd, attribute, value.value, size))
+                return 0
+
+        fake_ctypes = SimpleNamespace(
+            c_int=lambda value: SimpleNamespace(value=value),
+            byref=lambda value: value,
+            sizeof=lambda value: 4,
+            windll=SimpleNamespace(dwmapi=DwmApi()),
+        )
+        window = SimpleNamespace(winfo_id=lambda: 1234)
+        with mock.patch.object(ui_theme.sys, 'platform', 'win32'), \
+                mock.patch.object(ui_theme, '_ACTIVE_THEME', 'dark'), \
+                mock.patch.dict('sys.modules', {'ctypes': fake_ctypes}):
+            ui_theme.apply_window_chrome(window)
+        self.assertEqual(calls, [(1234, 20, 1, 4)])
+
     def test_root_and_toplevel_use_shared_theme(self):
         root = tk.Tk()
         root.withdraw()

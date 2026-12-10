@@ -50,10 +50,39 @@ finally:
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_dark_startup_applies_palette_to_root_menu(self):
+        script = """
+import tkinter as tk
+from unittest import mock
+from lib import ui_theme
+from lib.QQCleanerApp import QQCleanerApp
+
+root = tk.Tk()
+root.withdraw()
+try:
+    with mock.patch('lib.ui_theme.load_theme_preference', return_value='dark'), \
+            mock.patch('lib.QQCleanerApp.load_theme_preference', return_value='dark'):
+        app = QQCleanerApp(root)
+    assert str(app.menubar.cget('background')) == ui_theme.COLORS['surface']
+    assert str(app.menubar.cget('foreground')) == ui_theme.COLORS['text']
+    assert str(app.menu_bar.cget('background')) == ui_theme.COLORS['surface']
+    assert str(app.language_button.cget('background')) == ui_theme.COLORS['surface']
+    assert str(app.theme_button.cget('background')) == ui_theme.COLORS['surface']
+    assert str(app.theme_menu.cget('background')) == ui_theme.COLORS['surface']
+    assert str(app.language_button.cget('menu')).startswith(app.language_button._w)
+    assert str(app.theme_button.cget('menu')).startswith(app.theme_button._w)
+finally:
+    root.destroy()
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=15
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_root_app_link_does_not_retain_app_and_registers_windows(self):
         script = """
-import gc
 import tkinter as tk
+import gc
 import weakref
 from lib.QQCleanerApp import QQCleanerApp
 
@@ -68,6 +97,48 @@ root.destroy()
 del app
 gc.collect()
 assert app_ref() is None
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True,
+            cwd=Path(__file__).resolve().parents[1], timeout=15
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_menu_commands_do_not_retain_app_after_root_destroy(self):
+        script = """
+import gc
+import tkinter as tk
+import weakref
+from lib.QQCleanerApp import QQCleanerApp
+
+root = tk.Tk()
+root.withdraw()
+app = QQCleanerApp(root)
+app_ref = weakref.ref(app)
+root.destroy()
+del app
+gc.collect()
+assert app_ref() is None
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True,
+            cwd=Path(__file__).resolve().parents[1], timeout=15
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_root_destroy_releases_tk_variables_on_main_thread(self):
+        script = """
+import tkinter as tk
+from lib.QQCleanerApp import QQCleanerApp
+
+root = tk.Tk()
+root.withdraw()
+app = QQCleanerApp(root)
+root.destroy()
+assert app.theme_preference is None
+assert app.root_path is None
+assert app.include_images is None
+assert app.include_videos is None
 """
         result = subprocess.run(
             [sys.executable, "-c", script], capture_output=True, text=True,

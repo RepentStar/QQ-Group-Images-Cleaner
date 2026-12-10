@@ -170,7 +170,28 @@ def configure_toplevel(window):
         # Some ttk widgets do not expose a configurable background option.
         pass
     _configure_styles(window)
+    apply_window_chrome(window)
     return window
+
+
+def apply_window_chrome(window) -> None:
+    """Match the native Windows title bar to the active application theme."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        value = ctypes.c_int(1 if _ACTIVE_THEME == "dark" else 0)
+        dwmapi = ctypes.windll.dwmapi
+        for attribute in (20, 19):
+            result = dwmapi.DwmSetWindowAttribute(
+                window.winfo_id(), attribute, ctypes.byref(value), ctypes.sizeof(value)
+            )
+            if result == 0:
+                break
+    except (AttributeError, OSError, TclError):
+        # Older Windows versions and non-native test windows may lack DWM support.
+        pass
 
 
 def get_system_theme() -> str:
@@ -263,4 +284,5 @@ def apply_theme(root, theme: str) -> None:
         style.theme_use(theme_name)
     root.configure(background=COLORS["background"])
     _configure_styles(root)
+    apply_window_chrome(root)
     root._qq_cleaner_theme_configured = True
