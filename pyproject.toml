@@ -15,6 +15,10 @@ dependencies = [
     "ttkbootstrap>=1.10.1,<1.11",
 ]
 
+[dependency-groups]
+build = ["pyinstaller"]
+
 [tool.uv]
 # 项目不打包为 wheel，只需同步依赖到虚拟环境即可
 package = false
+default-groups = []

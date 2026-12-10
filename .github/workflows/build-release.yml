@@ -29,15 +29,11 @@ jobs:
         with:
           python-version: '3.9'
 
-      # 第三步：安装依赖（基于 pyproject.toml + uv.lock）
+      # 第三步：安装运行依赖和锁定的打包工具组
       - name: Install dependencies (uv sync)
-        run: uv sync
+        run: uv sync --locked --group build
 
-      # 第四步：安装 PyInstaller 打包工具
-      - name: Install PyInstaller
-        run: uv pip install pyinstaller
-
-      # 第五步：使用 PyInstaller 打包
+      # 第四步：使用 PyInstaller 打包
       - name: Build executable with PyInstaller
         run: >
           uv run pyinstaller
@@ -48,7 +44,7 @@ jobs:
           --version-file version.txt
           qq_group_images_cleaner.py
 
-      # 第六步：创建 Release 并上传打包好的文件
+      # 第五步：创建 Release 并上传打包好的文件
       - name: Create Release and Upload Asset
         uses: softprops/action-gh-release@v2
         with:

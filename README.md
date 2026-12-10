@@ -49,6 +49,8 @@ uv run qq_group_images_cleaner.py
 
 `uv sync` 会创建虚拟环境并安装 Pillow、ttkbootstrap 等依赖。依赖定义见 [pyproject.toml](pyproject.toml)，锁定版本见 [uv.lock](uv.lock)
 
+发布打包时额外安装 PyInstaller 构建组：`uv sync --group build`。普通源码运行只需执行 `uv sync`
+
 ## 反馈与贡献
 
 欢迎通过本仓库的 [Issues](https://github.com/RepentStar/QQ-Group-Images-Cleaner/issues) 反馈问题，或提交 [Pull Request](https://github.com/RepentStar/QQ-Group-Images-Cleaner/pulls)。反馈时请附上工具版本、Windows / QQ 版本、操作步骤及报错信息
