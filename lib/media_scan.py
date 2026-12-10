@@ -8,7 +8,7 @@ import datetime
 import os
 import re
 import stat
-from collections import Counter
+from collections import Counter, namedtuple
 
 from lib.media_types import DeletionResult, MediaFile, ScanResult
 
@@ -22,6 +22,7 @@ _IGNORED_EXTENSIONS = {'.tmp', '.part', '.download', '.crdownload', '.partial',
                        '.sqlite', '.sqlite3', '.db-wal', '.db-shm'}
 _TEMP_DIRECTORIES = {'oritemp', 'thumbtemp'}
 _BMFF_AUDIO_BRANDS = {b'M4A ', b'M4B ', b'M4P ', b'F4A ', b'F4B '}
+_ScanStat = namedtuple('_ScanStat', 'st_mode st_dev st_ino st_size st_mtime_ns st_file_attributes')
 
 
 def _absolute(path):
@@ -73,6 +74,13 @@ def _snapshot(path):
     if _linked(info) or not stat.S_ISREG(info.st_mode):
         raise ValueError('linked or non-regular file: ' + path)
     return info, ancestors
+
+
+def _regular_file_info(path):
+    info = os.lstat(path)
+    if _linked(info) or not stat.S_ISREG(info.st_mode):
+        raise ValueError('linked or non-regular file: ' + path)
+    return info
 
 
 def _same_file(first, second):
@@ -160,6 +168,17 @@ def _read_kind(path):
         return _media_kind(stream.read(_HEADER_LIMIT))
 
 
+def _read_kind_snapshot(path):
+    with open(path, 'rb') as stream:
+        header = stream.read(_HEADER_LIMIT)
+        try:
+            info = os.fstat(stream.fileno())
+        except AttributeError:
+            # Some stream adapters expose read() without a file descriptor.
+            info = None
+    return _media_kind(header), info
+
+
 def _month(name):
     return bool(_MONTH.fullmatch(name)) and not name.startswith('0000-')
 
@@ -202,13 +221,40 @@ def _expected_kind(category, role):
     return 'video' if category == 'video' and role == 'original' else 'image'
 
 
-def _entries(directory, errors):
+def _entries(directory, errors, expected_identity=None):
     try:
+        if os.name == 'nt':
+            from lib.windows_scan import entries
+            try:
+                return entries(directory, expected_identity)
+            except OSError as error:
+                if getattr(error, 'winerror', None) not in (1, 50, 87, 120):
+                    raise
+                # Filesystem/OS lacks the batch API; retain portable enumeration.
+        if expected_identity is not None:
+            before = os.lstat(directory)
+            if (_linked(before) or not stat.S_ISDIR(before.st_mode)
+                    or (before.st_dev, before.st_ino) != expected_identity):
+                raise ValueError('directory changed before traversal: ' + directory)
         with os.scandir(directory) as iterator:
-            return sorted(iterator, key=lambda entry: entry.name.lower())
-    except OSError as error:
+            result = sorted(iterator, key=lambda entry: entry.name.lower())
+        if expected_identity is not None:
+            after = os.lstat(directory)
+            if (_linked(after) or not stat.S_ISDIR(after.st_mode)
+                    or (after.st_dev, after.st_ino) != expected_identity):
+                raise ValueError('directory changed during traversal: ' + directory)
+        return result
+    except (OSError, ValueError) as error:
         errors.append('{}: {}'.format(directory, error))
         return []
+
+
+def _entry_stat(entry, device):
+    info = entry.stat(follow_symlinks=False)
+    inode = info.st_ino or entry.inode()
+    return _ScanStat(info.st_mode, info.st_dev or device,
+                     inode, info.st_size, info.st_mtime_ns,
+                     getattr(info, 'st_file_attributes', 0))
 
 
 def scan_targets(targets, progress=None):
@@ -225,33 +271,49 @@ def scan_targets(targets, progress=None):
             errors.append('invalid scan target: ' + root)
             continue
         try:
-            _ancestors(os.path.join(root, '_scope_check'))
+            root_ancestors = _ancestors(os.path.join(root, '_scope_check'))
+            device = root_ancestors[0][1][0]
         except (OSError, ValueError) as error:
             errors.append('{}: {}'.format(root, error))
             continue
-        pending = [root]
+        ancestor_cache = {_key(root): root_ancestors}
+
+        def directory_ancestors(path, entries):
+            key = _key(path)
+            if key not in ancestor_cache:
+                ancestor_cache[key] = tuple(
+                    (entry.path, (device, entry.inode())) for entry in entries
+                ) + root_ancestors
+            return ancestor_cache[key]
+
+        pending = [(root, (), root_ancestors[0][1])]
         while pending:
-            directory = pending.pop()
-            for entry in _entries(directory, errors):
-                path = _absolute(entry.path)
+            directory, directory_entries, identity = pending.pop()
+            for entry in _entries(directory, errors, identity):
+                path = entry.path
                 try:
-                    info = os.lstat(path)
+                    info = _entry_stat(entry, device)
                     if _linked(info):
                         skipped['linked'] += 1
                     elif stat.S_ISDIR(info.st_mode):
-                        if _valid_scope(path, category_root, target.layout):
-                            # Recheck ancestors immediately before traversal as well.
-                            _ancestors(os.path.join(path, '_scope_check'))
-                            pending.append(path)
+                        if ((target.layout == 'legacy'
+                             and entry.name.lower() not in _TEMP_DIRECTORIES)
+                                or (target.layout != 'legacy'
+                                    and _valid_scope(path, category_root, target.layout))):
+                            pending.append((path, (entry,) + directory_entries,
+                                            (info.st_dev, info.st_ino)))
                         else:
                             skipped['layout'] += 1
                     elif stat.S_ISREG(info.st_mode):
-                        layout = _layout_file(path, category_root, target.layout)
+                        layout = (('original', None) if target.layout == 'legacy' else
+                                  _layout_file(path, category_root, target.layout))
                         if layout is None:
                             skipped['layout'] += 1
                         elif _key(path) not in seen:
                             seen.add(_key(path))
-                            candidates.append((path, root, target.category, layout))
+                            candidates.append((path, root, target.category, layout,
+                                               info, directory_ancestors(directory,
+                                                                          directory_entries)))
                     else:
                         skipped['non_regular'] += 1
                 except (OSError, ValueError) as error:
@@ -259,17 +321,18 @@ def scan_targets(targets, progress=None):
     files = []
     total = len(candidates)
     interval = max(1, (total + 99) // 100)
-    for index, (path, root, category, (role, storage_month)) in enumerate(candidates, 1):
+    for index, (path, root, category, (role, storage_month), info, ancestors) in enumerate(candidates, 1):
         try:
-            info, ancestors = _snapshot(path)
             if os.path.splitext(path)[1].lower() in _IGNORED_EXTENSIONS:
                 skipped['excluded_extension'] += 1
             elif info.st_size == 0:
                 skipped['empty'] += 1
             else:
-                kind = _read_kind(path)
-                after, after_ancestors = _snapshot(path)
-                if not _same_file(info, after) or ancestors != after_ancestors:
+                kind, after = _read_kind_snapshot(path)
+                if after is None:
+                    after = _regular_file_info(path)
+                current_path = _regular_file_info(path)
+                if not _same_file(info, after) or not _same_file(after, current_path):
                     skipped['changed'] += 1
                 elif kind != _expected_kind(category, role):
                     skipped['unknown_type' if kind is None else 'wrong_type'] += 1

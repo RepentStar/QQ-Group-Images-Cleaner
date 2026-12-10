@@ -287,6 +287,70 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual(result.files, [])
         self.assertEqual(result.skipped_counts.get('changed'), 1)
 
+    def test_same_size_same_mtime_replacement_while_header_is_read_is_skipped(self):
+        path = self.write(self.pic, '2026-01/Ori/first')
+        replacement = self.write(self.base, 'replacement',
+                                 b'\xff\xd8\xff' + b'x' * (len(PNG) - 3))
+        timestamp = os.stat(path).st_mtime_ns
+
+        class ReplacingReader:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def read(self, size):
+                os.replace(replacement, path)
+                os.utime(path, ns=(timestamp, timestamp))
+                return PNG
+
+        with patch('builtins.open', return_value=ReplacingReader()):
+            result = self.scan()
+
+        self.assertEqual(result.files, [])
+        self.assertEqual(result.skipped_counts.get('changed'), 1)
+
+    def test_path_replacement_after_header_open_is_skipped(self):
+        path = self.write(self.pic, '2026-01/Ori/first')
+        replacement = self.write(self.base, 'replacement', JPEG)
+        timestamp = os.stat(path).st_mtime_ns
+        real_read = self.media._read_kind_snapshot
+
+        def replacing_after_read(filename):
+            result = real_read(filename)
+            os.replace(replacement, path)
+            os.utime(path, ns=(timestamp, timestamp))
+            return result
+
+        with patch('lib.media_scan._read_kind_snapshot', side_effect=replacing_after_read):
+            result = self.scan()
+
+        self.assertEqual(result.files, [])
+        self.assertEqual(result.skipped_counts.get('changed'), 1)
+
+    def test_directory_replaced_after_enumeration_is_not_traversed(self):
+        self.write(self.pic, '2026-01/Ori/original')
+        month = os.path.join(self.pic, '2026-01')
+        saved = month + '-saved'
+        real_entries = self.media._entries
+        replaced = [False]
+
+        def replace_after_listing(directory, errors, expected_identity=None):
+            entries = real_entries(directory, errors, expected_identity)
+            if os.path.normcase(directory) == os.path.normcase(self.pic) and not replaced[0]:
+                replaced[0] = True
+                os.rename(month, saved)
+                self.write(self.pic, '2026-01/Ori/replacement')
+            return entries
+
+        with patch('lib.media_scan._entries', side_effect=replace_after_listing):
+            result = self.scan()
+
+        self.assertTrue(replaced[0])
+        self.assertEqual(result.files, [])
+        self.assertTrue(any('changed' in str(error) for error in result.errors))
+
     def test_snapshot_change_during_deletion_type_check_retains_file(self):
         path = self.write(self.pic, '2026-01/Ori/first')
         files = self.scan().files
@@ -331,6 +395,22 @@ class MediaScanTests(unittest.TestCase):
         self.assertTrue(all(item.storage_month is None and item.role == 'original'
                             for item in result.files))
 
+    def test_scan_reuses_directory_ancestor_snapshots(self):
+        expected = {self.write(self.legacy, 'a/b/file-{}'.format(index), PNG if index % 2 else JPEG)
+                    for index in range(8)}
+        real_lstat = os.lstat
+        calls = []
+
+        def counted_lstat(path, *args, **kwargs):
+            calls.append(path)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch('lib.media_scan.os.lstat', side_effect=counted_lstat):
+            result = self.scan(self.target('legacy_image'))
+
+        self.assertEqual({item.path for item in result.files}, expected)
+        self.assertLess(len(calls), 26)
+
     def test_duplicate_and_overlapping_targets_count_each_path_once(self):
         first = self.write(self.pic, '2026-01/Ori/a')
         second = self.write(self.pic, '2026-01/Thumb/b')
@@ -358,14 +438,15 @@ class MediaScanTests(unittest.TestCase):
     def test_permission_errors_are_reported_and_other_files_survive(self):
         denied = self.write(self.pic, '2026-01/Ori/denied')
         good = self.write(self.pic, '2026-01/Thumb/good')
-        real_scandir = os.scandir
+        real_entries = self.media._entries
 
-        def scandir(path):
+        def entries(path, errors, expected_identity=None):
             if os.path.normcase(str(path)) == os.path.normcase(os.path.dirname(denied)):
-                raise PermissionError('fixture directory denied')
-            return real_scandir(path)
+                errors.append('fixture directory denied')
+                return []
+            return real_entries(path, errors, expected_identity)
 
-        with patch('lib.media_scan.os.scandir', side_effect=scandir):
+        with patch('lib.media_scan._entries', side_effect=entries):
             result = self.scan()
         self.assertEqual([item.path for item in result.files], [good])
         self.assertTrue(any('denied' in str(error) for error in result.errors))
@@ -590,6 +671,7 @@ class MediaScanTests(unittest.TestCase):
         path = self.write(self.pic, '2026-01/Ori/first')
         files = self.scan().files
         real_lstat = os.lstat
+        real_entry_stat = self.media._entry_stat
 
         def lstat(filename, *args, **kwargs):
             result = real_lstat(filename, *args, **kwargs)
@@ -597,7 +679,14 @@ class MediaScanTests(unittest.TestCase):
                 return SimpleNamespace(st_mode=result.st_mode, st_file_attributes=0x400)
             return result
 
-        with patch('lib.media_scan.os.lstat', side_effect=lstat):
+        def entry_stat(entry, device):
+            result = real_entry_stat(entry, device)
+            if os.path.normcase(entry.path) == os.path.normcase(path):
+                return result._replace(st_file_attributes=0x400)
+            return result
+
+        with patch('lib.media_scan._entry_stat', side_effect=entry_stat), \
+                patch('lib.media_scan.os.lstat', side_effect=lstat):
             self.assertEqual(self.scan().files, [])
             result = self.media.delete_media_files(files)
         self.assertEqual(result.failed, [path])
