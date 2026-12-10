@@ -255,16 +255,18 @@ class ThumbnailDeletionTests(unittest.TestCase):
             self.assertEqual(app.file_data[2026][3]['paths'], [failed_path])
             self.assertEqual(app.file_data[2026][3]['size'], 5)
 
-    def test_viewer_progress_is_scheduled_through_after(self):
+    def test_viewer_progress_is_queued_until_main_thread_poll(self):
+        import queue
         viewer = ThumbnailViewerWindow.__new__(ThumbnailViewerWindow)
         scheduled = []
         viewer.top = _After(scheduled)
         viewer.delete_progress = _Widget()
         viewer.status_label = _Widget()
         viewer.app = type('App', (), {'_': lambda self, key, *args: 'Deleting... ({}/{})'.format(*args)})()
+        viewer._results = queue.Queue()
         viewer._report_delete_progress(1, 3)
-        self.assertEqual(len(scheduled), 1)
-        scheduled[0]()
+        self.assertEqual(scheduled, [])
+        viewer._poll_results()
         self.assertEqual(viewer.delete_progress.last_config, {'maximum': 3, 'value': 1})
         self.assertEqual(viewer.status_label.last_config['text'], 'Deleting... (1/3)')
 
@@ -303,7 +305,7 @@ class ThumbnailDeletionTests(unittest.TestCase):
         viewer._finish_selected_deletion(DeletionResult(['gone.jpg'], []))
         self.assertEqual(viewer.app.update_treeview_calls, 1)
 
-    def test_month_confirmation_uses_all_paths_but_only_decodable_images_for_preview(self):
+    def test_month_confirmation_keeps_undecodable_file_card_and_full_count(self):
         from lib.ConfirmationDialog import ConfirmationDialog
         from PIL import Image
         import tkinter as tk
@@ -324,7 +326,10 @@ class ThumbnailDeletionTests(unittest.TestCase):
                                             message_key='confirm_delete_month_msg',
                                             total_file_count=len(paths))
                 self.assertEqual(dialog._confirmation_count, 2)
-                self.assertEqual(dialog._preview_paths, [image_path])
+                import time
+                _run_tk_until(root, lambda: dialog._preview_complete, time)
+                self.assertEqual(dialog._preview_paths, paths)
+                self.assertEqual(len(dialog.scrollable_frame.winfo_children()), 2)
                 self.assertIn('2 files', dialog.message_label.cget('text'))
                 dialog.top.destroy()
             finally:
@@ -356,7 +361,7 @@ class ThumbnailDeletionTests(unittest.TestCase):
                 app = _fake_app({2026: {3: {'paths': list(paths), 'size': 0}}})
                 app._ = lambda key, *args: I18N_STRINGS['en'][key].format(*args)
                 viewer = ThumbnailViewerWindow(root, app, paths, 2026, 3)
-                _run_tk_until(root, lambda: len(viewer.thumb_frames) == 20, time)
+                _run_tk_until(root, lambda: len(viewer.photo_references) == 20, time)
                 self.assertEqual(len(viewer.thumb_frames), 20)
                 viewer.selected_paths = set(paths[:20])
                 viewer._deletion_active = True
@@ -391,7 +396,7 @@ class ThumbnailDeletionTests(unittest.TestCase):
                 app = _fake_app({2026: {3: {'paths': list(paths), 'size': 0}}})
                 app._ = lambda key, *args: I18N_STRINGS['en'][key].format(*args)
                 viewer = ThumbnailViewerWindow(root, app, paths, 2026, 3)
-                _run_tk_until(root, lambda: len(viewer.thumb_frames) == 20, time)
+                _run_tk_until(root, lambda: len(viewer.photo_references) == 20, time)
                 viewer.selected_paths = set(paths[:20])
                 viewer._deletion_active = app._deletion_active = True
                 viewer._request_close()

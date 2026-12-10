@@ -1,9 +1,12 @@
 import os
 import sys
 import threading
+import queue
 from collections import namedtuple
 from tkinter import messagebox, ttk, Frame, Label, Scrollbar, StringVar, Canvas, Menu, Toplevel, TclError
 from lib.ToolTip import ToolTip
+from lib.ConfirmationDialog import (ConfirmationDialog, preview_data, decode_thumbnail,
+                                    file_card_text)
 from lib.ImportCheck import import_PIL
 from lib.ui_theme import COLORS, configure_toplevel
 
@@ -51,10 +54,14 @@ class ThumbnailViewerWindow:
         self._binding_ids = {}
         self._wheel_binding_id = None
         self._closed = False
+        self._results = queue.Queue()
+        self._metadata_generation = 0
+        self._preview_generation = 0
+        self._poll_id = None
         
         self.current_page = 1
-        self.items_per_page = StringVar(value='20')
-        self.sort_option = StringVar()
+        self.items_per_page = StringVar(master=self.top, value='20')
+        self.sort_option = StringVar(master=self.top)
         self.columns = 4
         self.last_width = 0
         
@@ -165,19 +172,52 @@ class ThumbnailViewerWindow:
                 self.update_view(force_reload=False)
 
     def load_image_data(self, image_paths):
-        """Load image metadata in a separate thread."""
-        threading.Thread(target=self._load_image_data_thread, args=(image_paths,), daemon=True).start()
+        """Snapshot records on the UI thread and load metadata in the worker."""
+        self._metadata_generation += 1
+        self._schedule_poll()
+        records = dict(getattr(self.app, 'media_files', {}))
+        threading.Thread(target=self._load_image_data_thread,
+                         args=(list(image_paths), records, self._metadata_generation, self._results),
+                         daemon=True).start()
 
-    def _load_image_data_thread(self, image_paths):
-        temp_list = []
-        for path in image_paths:
-            try:
-                stat = os.stat(path)
-                temp_list.append({'path': path, 'size': stat.st_size, 'time': stat.st_mtime})
-            except FileNotFoundError:
-                continue
-        self.all_images = temp_list
-        self.top.after(0, self.sort_and_update)
+    @staticmethod
+    def _load_image_data_thread(image_paths, records, generation, results):
+        data = preview_data(image_paths, records or {})
+        results.put(('metadata', generation, data))
+
+    def _schedule_poll(self):
+        if not getattr(self, '_closed', False) and getattr(self, '_poll_id', None) is None:
+            self._poll_id = self.top.after(25, self._poll_results)
+
+    def _poll_results(self):
+        if getattr(self, '_poll_id', None) is not None:
+            self.top.after_cancel(self._poll_id)
+        self._poll_id = None
+        if getattr(self, '_closed', False):
+            return
+        try:
+            for _ in range(100):
+                kind, generation, result = self._results.get_nowait()
+                if kind == 'deletion':
+                    self._finish_selected_deletion(result)
+                elif kind == 'progress':
+                    self._update_delete_progress(*result)
+                elif not getattr(self, '_close_requested', False):
+                    if kind == 'metadata' and generation == self._metadata_generation:
+                        self.all_images = result
+                        self.sort_and_update()
+                    elif kind == 'thumbnails' and generation == self._preview_generation:
+                        image_data, decoded = result
+                        for path, image in decoded.items():
+                            if image is not None:
+                                self.photo_references[path] = ImageTk.PhotoImage(image, master=self.top)
+                        self.populate_thumbnails(image_data)
+                        self._preview_complete_generation = generation
+                if getattr(self, '_closed', False):
+                    return
+        except queue.Empty:
+            pass
+        self._schedule_poll()
 
     def sort_and_update(self, event=None):
         """Sorts the master list of images and updates the view."""
@@ -200,14 +240,16 @@ class ThumbnailViewerWindow:
         """Clears and repopulates the thumbnail view for the current page."""
         if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
             return
+        self._preview_generation += 1
         if not preserve_selection:
             self._clear_all_selection()
         for widget in self.scrollable_frame.winfo_children():
             widget.destroy()
         
+        self.thumb_labels.clear()
+        self.thumb_frames.clear()
         if force_reload:
             self.photo_references.clear()
-            self.thumb_labels.clear()
 
         try:
             per_page = int(self.items_per_page.get())
@@ -226,36 +268,21 @@ class ThumbnailViewerWindow:
         self.update_page_controls()
         
         if self.images_on_page:
-            if force_reload:
-                threading.Thread(target=self._load_thumbnails_thread, args=(self.images_on_page,), daemon=True).start()
-            else:
-                self.populate_thumbnails(self.images_on_page)
+            self.populate_thumbnails(self.images_on_page)
+            self._schedule_poll()
+            threading.Thread(target=self._load_thumbnails_thread,
+                             args=(list(self.images_on_page), self._preview_generation, self._results),
+                             daemon=True).start()
 
-    def _load_thumbnails_thread(self, image_data):
-        """Load thumbnail images in the background."""
-        for data in image_data:
-            if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
-                return
-            path = data['path']
-            if path in self.photo_references:
-                continue
-            try:
-                image = Image.open(path)
-                image.thumbnail((150, 150))
-                if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
-                    return
-                photo = ImageTk.PhotoImage(image)
-                self.photo_references[path] = photo
-            except Exception as e:
-                print(f"Error loading thumbnail for {path}: {e}")
-        
-        if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+    @staticmethod
+    def _load_thumbnails_thread(image_data, generation=None, results=None):
+        """Decode Pillow images only; the UI poll creates PhotoImage objects."""
+        if results is None:
             return
-        try:
-            self.top.after(0, lambda: self.populate_thumbnails(image_data))
-        except (TclError, RuntimeError):
-            if not getattr(self, '_closed', False):
-                raise
+        decoded = {}
+        for data in image_data:
+            decoded[data['path']] = decode_thumbnail(data, (150, 150))
+        results.put(('thumbnails', generation, (image_data, decoded)))
 
     def populate_thumbnails(self, image_data):
         """Place loaded thumbnails onto the canvas in a fixed grid."""
@@ -272,8 +299,6 @@ class ThumbnailViewerWindow:
         for i, data in enumerate(image_data):
             path = data['path']
             photo = self.photo_references.get(path)
-            if not photo:
-                continue
             
             row, col = divmod(i, self.columns)
             
@@ -283,13 +308,16 @@ class ThumbnailViewerWindow:
             frame.grid_propagate(False)
             self.thumb_frames[path] = frame
             
-            label = Label(frame, image=photo, bg=COLORS['surface'])
+            label = Label(frame, image=photo, text='' if photo else file_card_text(self.app, data),
+                          wraplength=155, bg=COLORS['surface'], fg=COLORS['text'])
             label.pack(expand=True)
             self.thumb_labels[path] = label
 
             label.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
             label.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
-            ToolTip(label, os.path.basename(path))
+            frame.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
+            frame.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
+            ToolTip(label, path)
             frame.configure(highlightbackground=COLORS['border'], highlightcolor=COLORS['border'])
             if path in self.selected_paths:
                 self._apply_selection_style(path)
@@ -331,6 +359,12 @@ class ThumbnailViewerWindow:
         if getattr(event, 'widget', None) is not self.top:
             return
         self._closed = True
+        self._metadata_generation = getattr(self, '_metadata_generation', 0) + 1
+        self._preview_generation = getattr(self, '_preview_generation', 0) + 1
+        poll_id = getattr(self, '_poll_id', None)
+        if poll_id is not None:
+            self.top.after_cancel(poll_id)
+            self._poll_id = None
         for sequence, binding in getattr(self, '_binding_ids', {}).items():
             widget, binding_id = binding
             if binding_id and widget is not getattr(self, 'scrollable_frame', None):
@@ -342,6 +376,11 @@ class ThumbnailViewerWindow:
         self._wheel_binding_id = None
         self._drag_anchor = None
         self._selection_box = None
+        # Finalize Tk-owned objects here, not during a later worker GC cycle.
+        if hasattr(self, 'photo_references'):
+            self.photo_references.clear()
+        self.items_per_page = None
+        self.sort_option = None
         self.app = None
 
     def _request_close(self):
@@ -460,50 +499,122 @@ class ThumbnailViewerWindow:
         self._update_selection_controls()
 
     def delete_selected(self):
-        """Delete all currently selected images."""
-        paths = list(self.selected_paths)
+        """Fix the exact records before confirmation, including related files."""
+        paths = sorted(self.selected_paths)
         if (not paths or getattr(self, '_deletion_active', False) or
-                getattr(self.app, '_deletion_active', False)):
+                getattr(self.app, '_deletion_active', False) or
+                getattr(self.app, '_closing', False)):
             return
-        if not messagebox.askyesno(self.app._('confirm_delete_title'),
-                                   self.app._('confirm_delete_selected_msg', len(paths)),
-                                   parent=self.top):
-            return
-        self._begin_deletion(paths)
+        get_records = getattr(self.app, 'get_deletion_records', None)
+        if hasattr(self.app, 'media_files') and callable(get_records):
+            records = list(get_records(paths))
+            if not records:
+                return
+            paths = [record.path for record in records]
+            set_active = getattr(self.app, 'set_operation_active', None)
+            if callable(set_active):
+                set_active(True)
+            started = False
+            try:
+                dialog = ConfirmationDialog(self.top, self.app, self.year, self.month, paths,
+                                            message_key='confirm_delete_selected_msg',
+                                            total_file_count=len(records), deletion_records=records)
+                self.top.wait_window(dialog.top)
+                if (dialog.confirmed and not getattr(self, '_closed', False) and
+                        not getattr(self, '_close_requested', False) and
+                        not getattr(self.app, '_closing', False)):
+                    started = self._begin_deletion(records)
+            finally:
+                # A nested dialog replaces our grab; destroying it does not
+                # restore the preview's modal protection of the current scope.
+                if (not getattr(self, '_closed', False) and
+                        not getattr(self, '_close_requested', False) and
+                        not getattr(self.app, '_closing', False) and
+                        hasattr(self.top, 'winfo_exists') and self.top.winfo_exists()):
+                    self.top.grab_set()
+                # Successful confirmation transfers the existing scope guard
+                # directly to deletion. Never release it between these steps.
+                if not started and callable(set_active):
+                    set_active(False)
+        else:
+            if messagebox.askyesno(self.app._('confirm_delete_title'),
+                                   self.app._('confirm_delete_selected_msg', len(paths)), parent=self.top):
+                self._begin_deletion(paths)
 
-    def _begin_deletion(self, paths):
-        if getattr(self.app, '_deletion_active', False):
+    def _begin_deletion(self, records):
+        if (getattr(self.app, '_deletion_active', False) or
+                getattr(self.app, '_closing', False) or
+                getattr(self, '_closed', False) or getattr(self, '_close_requested', False)):
             return False
-        # Tk callbacks run on the main thread, so this check-and-set is atomic
-        # with respect to every other viewer and the main-window delete actions.
         self.app._deletion_active = True
         self._deletion_active = True
+        set_active = getattr(self.app, 'set_operation_active', None) if hasattr(self.app, 'media_files') else None
+        if callable(set_active):
+            set_active(True)
         self._update_selection_controls()
-        threading.Thread(target=self._delete_paths_worker, args=(paths,), daemon=True).start()
+        # Real windows already poll. Older fake apps may omit Tk scheduling.
+        if hasattr(self, '_poll_id'):
+            self._schedule_poll()
+        if not hasattr(self, '_results'):
+            self._results = queue.Queue()
+        executor = getattr(self.app, 'execute_deletion', None)
+        self._delete_thread = threading.Thread(
+            target=self._delete_paths_worker, args=(list(records), self._results, executor), daemon=True)
+        self._delete_thread.start()
         return True
 
-    def _delete_paths_worker(self, paths):
-        result = delete_paths(paths, lambda current, total: self._report_delete_progress(current, total))
-        self.top.after(0, lambda: self._finish_selected_deletion(result))
+    @staticmethod
+    def _delete_paths_worker(records, results, executor=None):
+        def progress(current, total):
+            results.put(('progress', None, (current, total)))
+        try:
+            if callable(executor):
+                result = executor(records, progress=progress)
+            else:
+                result = delete_paths(records, progress)
+        except Exception:
+            result = DeletionResult([], [getattr(record, 'path', record) for record in records])
+        # A bound app adapter may own Tk objects. Release it before the main
+        # thread sees completion and permits the window/application to close.
+        executor = None
+        results.put(('deletion', None, result))
 
     def _report_delete_progress(self, current, total):
-        self.top.after(0, lambda: self._update_delete_progress(current, total))
+        self._results.put(('progress', None, (current, total)))
 
     def _update_delete_progress(self, current, total):
         self.delete_progress.config(maximum=max(total, 1), value=current)
         self.status_label.config(text=self.app._('status_deleting', current, total))
 
     def _finish_selected_deletion(self, result):
-        data = self.app.file_data[self.year][self.month]['paths']
+        worker = getattr(self, '_delete_thread', None)
+        if worker is not None:
+            # Completion is the worker's final action. Join before releasing
+            # the main-thread app reference so Thread._args cannot outlive it.
+            worker.join()
         succeeded = set(result.succeeded)
-        data[:] = [path for path in data if path not in succeeded]
-        total_size = 0
-        for path in data:
-            try:
-                total_size += os.path.getsize(path)
-            except OSError:
-                pass
-        self.app.file_data[self.year][self.month]['size'] = total_size
+        media_files = getattr(self.app, 'media_files', None)
+        if media_files is not None:
+            for path in succeeded:
+                media_files.pop(path, None)
+        file_data = getattr(self.app, 'file_data', {})
+        for year, months in list(file_data.items()):
+            for month, entry in list(months.items()):
+                entry['paths'][:] = [path for path in entry['paths'] if path not in succeeded]
+                total_size = 0
+                for path in entry['paths']:
+                    if media_files is not None and path in media_files:
+                        total_size += media_files[path].size
+                    else:
+                        try:
+                            total_size += os.path.getsize(path)
+                        except OSError:
+                            pass
+                entry['size'] = total_size
+                if not entry['paths']:
+                    months.pop(month)
+            if not months:
+                file_data.pop(year)
         failed = set(result.failed)
         self.selected_paths.intersection_update(failed)
         self.all_images = [img for img in self.all_images if img['path'] not in succeeded]
@@ -535,16 +646,13 @@ class ThumbnailViewerWindow:
             self.status_label.config(text='')
         self._deletion_active = False
         self._update_selection_controls()
-        if not data:
-            months = self.app.file_data.get(self.year)
-            if months is not None:
-                months.pop(self.month, None)
-                if not months:
-                    self.app.file_data.pop(self.year, None)
-            if not any(months for months in self.app.file_data.values()):
-                self.app.delete_button.config(state='disabled')
+        if not file_data and hasattr(self.app, 'delete_button'):
+            self.app.delete_button.config(state='disabled')
         if succeeded:
             self.app.update_treeview()
+        set_active = getattr(self.app, 'set_operation_active', None) if media_files is not None else None
+        if callable(set_active):
+            set_active(False)
         if getattr(self, '_close_requested', False):
             self._close_requested = False
             self.app._deletion_active = False
@@ -556,11 +664,10 @@ class ThumbnailViewerWindow:
     def delete_image(self):
         path = self.clicked_image_path
         if (not path or getattr(self, '_deletion_active', False) or
-                getattr(self.app, '_deletion_active', False)): return
-        
-        if messagebox.askyesno(self.app._('confirm_delete_title'), self.app._('confirm_delete_selected_msg', 1), parent=self.top):
-            self.selected_paths = {path}
-            self._begin_deletion([path])
+                getattr(self.app, '_deletion_active', False)):
+            return
+        self.selected_paths = {path}
+        self.delete_selected()
 
     def open_image(self):
         if self.clicked_image_path:

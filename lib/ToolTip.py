@@ -10,6 +10,8 @@ class ToolTip:
         widget.bind("<Leave>", self.leave)
 
     def enter(self, event=None):
+        if not self.text or self.tooltip_window:
+            return
         x, y, _, _ = self.widget.bbox("insert")
         x += self.widget.winfo_rootx() + 25
         y += self.widget.winfo_rooty() + 20
