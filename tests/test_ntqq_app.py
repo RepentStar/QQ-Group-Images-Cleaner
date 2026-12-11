@@ -311,12 +311,14 @@ class NTQQAppTests(unittest.TestCase):
 
     def test_summary_is_localized_and_uses_frozen_sizes(self):
         self.app.apply_discovery(DiscoveryResult([self.source('C:/account')], []))
-        records = [media('image'), media('video', 'video'), media('thumb', 'video', 'thumbnail')]
+        records = [media('image', size=1024 * 1024),
+                   media('video', 'video', size=2 * 1024 * 1024),
+                   media('thumb', 'video', 'thumbnail', size=512 * 1024)]
         for lang, expected in [('zh', '文字消息'), ('en', 'text messages')]:
             self.app.lang = lang
             summary = self.app.deletion_summary(records)
             self.assertIn('12345', summary)
-            self.assertIn('36', summary)
+            self.assertIn('3.50 MB', summary)
             self.assertIn(expected, summary)
 
     def test_viewer_operation_freezes_scope_controls_and_restores_category_availability(self):

@@ -121,8 +121,8 @@ class ConfirmationDialog:
             msg += '\n\n' + str(summary(list(self.deletion_records)))
         elif self.deletion_records:
             sources = '\n'.join(sorted({record.target_root for record in self.deletion_records}))
-            msg += '\n\n' + media_text(app, 'media_delete_details', '{0} files | {1} bytes\n{2}',
-                                       count, sum(r.size for r in self.deletion_records), sources)
+            msg += '\n\n' + media_text(app, 'media_delete_details', '{0} files | {1:.2f} MB\n{2}',
+                                       count, sum(r.size for r in self.deletion_records) / (1024 * 1024), sources)
         if self.deletion_records:
             msg += '\n\n' + media_text(
                 app, 'media_delete_impact',

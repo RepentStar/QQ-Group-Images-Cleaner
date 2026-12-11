@@ -769,7 +769,7 @@ class QQCleanerApp:
         videos = sum(r.role != 'thumbnail' and r.category == 'video' for r in records)
         thumbs = sum(r.role == 'thumbnail' for r in records)
         return self._('deletion_summary', description, images, videos, thumbs,
-                      len(records), sum(r.size for r in records))
+                      len(records), sum(r.size for r in records) / (1024 * 1024))
 
     def tree_delete_month(self):
         if getattr(self, '_deletion_active', False) or getattr(self, '_operation_active', False):
