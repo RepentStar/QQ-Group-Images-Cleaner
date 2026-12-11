@@ -63,6 +63,79 @@ class PreviewTests(unittest.TestCase):
         return SimpleNamespace(lang='en', _=translate,
                                media_files={r.path: r for r in records})
 
+    def layout_viewer(self):
+        self.root.deiconify()
+        self.root.update()
+        paths = [self.image('layout-{}.png'.format(i)) for i in range(20)]
+        viewer = ThumbnailViewerWindow(self.root, self.app([record(p) for p in paths]),
+                                       paths, 2026, 3)
+        pump(self.root, lambda: getattr(viewer, '_preview_complete_generation', -1) ==
+             viewer._preview_generation)
+        self.root.update()
+        return viewer, paths
+
+    def test_initial_preview_uses_available_canvas_width(self):
+        viewer, paths = self.layout_viewer()
+        self.assertGreaterEqual(viewer.canvas.winfo_width(), 720)
+        self.assertGreaterEqual(viewer.columns, 4)
+        self.assertEqual(viewer.scrollable_frame.winfo_width(), viewer.canvas.winfo_width())
+        self.assertEqual(int(viewer.thumb_frames[paths[1]].grid_info()['row']), 0)
+        self.assertGreater(viewer.thumb_frames[paths[1]].winfo_x(),
+                           viewer.thumb_frames[paths[0]].winfo_x())
+
+    def test_resize_reflows_existing_cards_and_preserves_selection(self):
+        viewer, paths = self.layout_viewer()
+        viewer._apply_selection(paths[0])
+        frames = dict(viewer.thumb_frames)
+        generation = viewer._preview_generation
+        viewer.top.geometry('1100x700')
+        self.root.update()
+        self.assertEqual(viewer.columns, 5)
+        self.assertEqual(viewer.selected_paths, {paths[0]})
+        self.assertEqual(viewer.thumb_frames, frames)
+        self.assertEqual(viewer._preview_generation, generation)
+        self.assertEqual(int(frames[paths[4]].grid_info()['row']), 0)
+        self.assertEqual(int(frames[paths[5]].grid_info()['row']), 1)
+        viewer.top.geometry('800x600')
+        self.root.update()
+        self.assertEqual(viewer.columns, 4)
+        self.assertEqual(viewer.thumb_frames, frames)
+        self.assertEqual(int(frames[paths[4]].grid_info()['row']), 1)
+
+    def test_late_thumbnails_preserve_card_geometry_drag_and_scroll(self):
+        viewer, paths = self.layout_viewer()
+        frames = dict(viewer.thumb_frames)
+        geometry = [(f.winfo_x(), f.winfo_y(), f.winfo_width(), f.winfo_height())
+                    for f in frames.values()]
+        self.assertTrue(all(width >= 170 and height == 170
+                            for x, y, width, height in geometry))
+        viewer.canvas.yview_moveto(.3)
+        self.root.update()
+        scroll = viewer.canvas.yview()
+        frame = frames[paths[4]]
+        x, y = frame.winfo_rootx(), frame.winfo_rooty()
+        viewer._start_selection(SimpleNamespace(x_root=x, y_root=y, state=0), paths[4])
+        viewer._update_selection(SimpleNamespace(x_root=x + 200, y_root=y + 100))
+        selection = set(viewer.selected_paths)
+        box = viewer._selection_box
+        self.assertIsNotNone(box)
+        decoded = {p: Image.new('RGB', (150, 30), 'red') for p in paths}
+        viewer._results.put(('thumbnails', viewer._preview_generation,
+                             (viewer.images_on_page, decoded)))
+        viewer._poll_results()
+        self.root.update()
+        self.assertEqual(viewer.thumb_frames, frames)
+        self.assertEqual([(f.winfo_x(), f.winfo_y(), f.winfo_width(), f.winfo_height())
+                          for f in frames.values()], geometry)
+        self.assertEqual(viewer.canvas.yview(), scroll)
+        self.assertEqual(viewer.selected_paths, selection)
+        self.assertEqual(viewer._selection_box, box)
+        for count in (1, 10, 20, 0):
+            viewer._replace_selection(paths[:count])
+            self.root.update()
+            self.assertEqual(viewer.canvas.yview(), scroll)
+            self.assertEqual(viewer.thumb_frames, frames)
+
     def test_video_cover_keeps_original_selection_and_open_identity(self):
         video = os.path.join(self.directory.name, 'clip.mp4')
         cover = self.image('cover.png')

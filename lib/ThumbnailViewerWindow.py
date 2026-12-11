@@ -128,7 +128,8 @@ class ThumbnailViewerWindow:
         self.scrollable_frame = Frame(self.canvas, bg=COLORS['surface'])
 
         self.scrollable_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
+        self._canvas_window_id = self.canvas.create_window(
+            (0, 0), window=self.scrollable_frame, anchor="nw")
         self.canvas.configure(yscrollcommand=scrollbar.set)
 
         self.canvas.pack(side="left", fill="both", expand=True)
@@ -138,7 +139,7 @@ class ThumbnailViewerWindow:
         self._wheel_binding_id = self.top.bind('<MouseWheel>', self._on_mousewheel, add='+')
 
         # --- Resize Handling ---
-        self._binding_ids['<Configure>'] = (self.top, self.top.bind('<Configure>', self.on_resize, add='+'))
+        self._binding_ids['<Configure>'] = (self.canvas, self.canvas.bind('<Configure>', self.on_resize, add='+'))
 
         # --- Context Menu ---
         self.context_menu = Menu(self.top, tearoff=0)
@@ -168,14 +169,32 @@ class ThumbnailViewerWindow:
                 self.canvas.yview_scroll(1, "units")
 
     def on_resize(self, event):
-        """Handle window resize to reflow thumbnails."""
+        """Reflow existing thumbnail cards when the canvas changes size."""
+        if event.widget is not self.canvas:
+            return
         new_width = event.width
         if new_width != self.last_width:
             self.last_width = new_width
-            new_columns = max(1, (self.canvas.winfo_width() - 20) // 180)
+            self.canvas.itemconfigure(self._canvas_window_id, width=new_width)
+            new_columns = max(1, (new_width - 20) // 180)
             if new_columns != self.columns:
                 self.columns = new_columns
-                self.update_view(force_reload=False)
+                self._reflow_thumbnails()
+
+    def _reflow_thumbnails(self):
+        """Move existing cards into the current column count without resetting UI state."""
+        if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
+            return
+        for index, item in enumerate(getattr(self, 'images_on_page', [])):
+            frame = getattr(self, 'thumb_frames', {}).get(item['path'])
+            if frame is not None:
+                row, col = divmod(index, self.columns)
+                frame.grid_configure(row=row, column=col)
+        for col_index in range(self.columns):
+            self.scrollable_frame.grid_columnconfigure(col_index, weight=1)
+        for col_index in range(self.columns, getattr(self, '_configured_columns', 0)):
+            self.scrollable_frame.grid_columnconfigure(col_index, weight=0)
+        self._configured_columns = self.columns
 
     def load_image_data(self, image_paths):
         """Snapshot records on the UI thread and load metadata in the worker."""
@@ -265,6 +284,7 @@ class ThumbnailViewerWindow:
         self._preview_generation += 1
         if not preserve_selection:
             self._clear_all_selection()
+        self._clear_selection_box()
         for widget in self.scrollable_frame.winfo_children():
             widget.destroy()
         
@@ -308,42 +328,47 @@ class ThumbnailViewerWindow:
         """Place loaded thumbnails onto the canvas in a fixed grid."""
         if getattr(self, '_closed', False) or getattr(self, '_close_requested', False):
             return
-        for widget in self.scrollable_frame.winfo_children():
-            widget.destroy()
-        self.thumb_labels.clear()
-        self.thumb_frames.clear()
         visible_paths = {item['path'] for item in image_data}
         self.selected_paths.intersection_update(visible_paths)
-        self._clear_selection_box()
+
+        for path in set(self.thumb_frames) - visible_paths:
+            self.thumb_frames.pop(path).destroy()
+            self.thumb_labels.pop(path, None)
+        for path in set(self.thumb_labels) - visible_paths:
+            self.thumb_labels.pop(path, None)
 
         for i, data in enumerate(image_data):
             path = data['path']
             photo = self.photo_references.get(path)
-            
             row, col = divmod(i, self.columns)
-            
-            frame = Frame(self.scrollable_frame, width=170, height=170, bg=COLORS['surface'],
-                          highlightthickness=2, highlightbackground=COLORS['border'])
-            frame.grid(row=row, column=col, padx=5, pady=5, sticky='nsew')
-            frame.grid_propagate(False)
-            self.thumb_frames[path] = frame
-            
-            label = Label(frame, image=photo, text='' if photo else file_card_text(self.app, data),
-                          wraplength=155, bg=COLORS['surface'], fg=COLORS['text'])
-            label.pack(expand=True)
-            self.thumb_labels[path] = label
-
-            label.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
-            label.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
-            frame.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
-            frame.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
-            ToolTip(label, path)
+            frame = self.thumb_frames.get(path)
+            label = self.thumb_labels.get(path)
+            if frame is None or label is None:
+                frame = Frame(self.scrollable_frame, width=170, height=170, bg=COLORS['surface'],
+                              highlightthickness=2, highlightbackground=COLORS['border'])
+                frame.pack_propagate(False)
+                frame.grid(row=row, column=col, padx=5, pady=5, sticky='nsew')
+                label = Label(frame, wraplength=155, bg=COLORS['surface'], fg=COLORS['text'])
+                label.pack(expand=True)
+                self.thumb_frames[path] = frame
+                self.thumb_labels[path] = label
+                label.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
+                label.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
+                frame.bind("<Button-3>", lambda e, p=path: self.show_context_menu(e, p))
+                frame.bind("<Button-1>", lambda e, p=path: self._start_selection(e, p))
+                ToolTip(label, path)
+            else:
+                frame.grid_configure(row=row, column=col)
+            label.configure(image=photo, text='' if photo else file_card_text(self.app, data))
             frame.configure(highlightbackground=COLORS['border'], highlightcolor=COLORS['border'])
             if path in self.selected_paths:
                 self._apply_selection_style(path)
 
         for col_index in range(self.columns):
             self.scrollable_frame.grid_columnconfigure(col_index, weight=1)
+        for col_index in range(self.columns, getattr(self, '_configured_columns', 0)):
+            self.scrollable_frame.grid_columnconfigure(col_index, weight=0)
+        self._configured_columns = self.columns
         self._update_selection_controls()
 
     def update_page_controls(self):
@@ -390,7 +415,8 @@ class ThumbnailViewerWindow:
             self._poll_id = None
         for sequence, binding in getattr(self, '_binding_ids', {}).items():
             widget, binding_id = binding
-            if binding_id and widget is not getattr(self, 'scrollable_frame', None):
+            if binding_id and widget not in (getattr(self, 'scrollable_frame', None),
+                                             getattr(self, 'canvas', None)):
                 widget.unbind(sequence, binding_id)
         wheel_id = getattr(self, '_wheel_binding_id', None)
         if wheel_id:
