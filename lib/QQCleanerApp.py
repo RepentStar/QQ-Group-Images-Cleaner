@@ -23,14 +23,13 @@ Image, ImageTk = import_PIL()
 
 def _scan_worker(targets, generation, events):
     """Filesystem work owns only immutable scope values and a plain queue."""
-    from lib.media_scan import _MEDIA_KIND_CACHE, scan_targets
+    from lib.media_scan import scan_targets
     from lib.media_types import ScanResult
     if gc.isenabled():
         gc.disable()
     try:
         result = scan_targets(targets, lambda current, total:
-                             events.put(('scan_progress', generation, (current, total))),
-                             cache=_MEDIA_KIND_CACHE)
+                             events.put(('scan_progress', generation, (current, total))))
     except Exception as error:
         result = ScanResult([], {}, [str(error)])
     finally:

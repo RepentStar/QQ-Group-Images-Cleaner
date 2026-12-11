@@ -198,32 +198,6 @@ class NTQQAppTests(unittest.TestCase):
         self.assertIn('permission denied', self.app.status_label.cget('text'))
         self.assertIn('2', self.app.status_label.cget('text'))
 
-    def test_scan_worker_injects_process_cache_and_invalidation_keeps_warm_entries(self):
-        from lib import media_scan
-        from lib.media_cache import MediaKindCache
-        cache = MediaKindCache()
-        with tempfile.TemporaryDirectory() as directory:
-            pic = Path(directory) / '123' / 'nt_qq' / 'nt_data' / 'Pic'
-            image = pic / '2026-03' / 'Ori' / 'image'
-            image.parent.mkdir(parents=True)
-            image.write_bytes(b'\x89PNG\r\n\x1a\n')
-            target = ScanTarget(str(pic), 'image', 'ntqq', str(pic))
-            real_scan = media_scan.scan_targets
-            with patch.object(media_scan, '_MEDIA_KIND_CACHE', cache, create=True), \
-                    patch.object(media_scan, '_cache_eligible', return_value=True, create=True), \
-                    patch.object(media_scan, '_read_kind_snapshot', wraps=media_scan._read_kind_snapshot) as read, \
-                    patch.object(media_scan, 'scan_targets', wraps=real_scan) as scan:
-                self.app.scan_thread((target,), self.app._scan_generation)
-                self.app._poll_events()
-                self.assertIn(str(image), self.app.media_files)
-                self.app.invalidate_results()
-                self.assertEqual(self.app.media_files, {})
-                self.app.scan_thread((target,), self.app._scan_generation)
-                self.app._poll_events()
-                self.assertIs(scan.call_args.kwargs.get('cache'), cache)
-                self.assertEqual(read.call_count, 1)
-                self.assertIn(str(image), self.app.media_files)
-
     def test_stale_scan_result_is_discarded_after_scope_change(self):
         self.app.apply_discovery(DiscoveryResult([self.source('C:/account')], []))
         generation = self.app._scan_generation
