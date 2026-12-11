@@ -200,9 +200,13 @@ class ThumbnailViewerWindow:
                                      bg=COLORS['surface'], fg=COLORS['text'])
         self.selection_label.pack(side='right', padx=6)
         self.delete_button = ttk.Button(self.selection_frame, text=self.app._('delete_selected_button'),
-                                        style='Danger.TButton',
-                                        command=self.delete_selected, state='disabled')
+                                         style='Danger.TButton',
+                                         command=self.delete_selected, state='disabled')
         self.delete_button.pack(side='right', padx=4)
+        self.delete_filtered_button = ttk.Button(
+            self.selection_frame, text=self.app._('delete_filtered_button'),
+            style='Danger.TButton', command=self.delete_filtered, state='disabled')
+        self.delete_filtered_button.pack(side='right', padx=4)
 
         # --- Main Content (Canvas for thumbnails) ---
         main_frame = ttk.Frame(self.top, style='Surface.TFrame', padding=1)
@@ -347,6 +351,7 @@ class ThumbnailViewerWindow:
         self._clear_all_selection()
         self._build_page_groups()
         self.update_view()
+        self._update_selection_controls()
 
     def _on_category_change(self, event=None):
         category = self._category_by_label.get(self.category_var.get(), 'all')
@@ -510,6 +515,19 @@ class ThumbnailViewerWindow:
                 self.selection_label.config(text=self.app._('selection_count', count))
         if hasattr(self, 'delete_button'):
             self.delete_button.config(state='normal' if count and not getattr(self, '_deletion_active', False) else 'disabled')
+        if hasattr(self, 'delete_filtered_button'):
+            active = (self._has_active_filter() and bool(getattr(self, 'all_images', [])) and
+                      not getattr(self, '_deletion_active', False) and
+                      not getattr(self.app, '_deletion_active', False) and
+                      not getattr(self.app, '_closing', False) and
+                      not getattr(self, '_close_requested', False) and
+                      not getattr(self, '_closed', False))
+            self.delete_filtered_button.config(state='normal' if active else 'disabled')
+
+    def _has_active_filter(self):
+        return (getattr(self, 'active_category', 'all') != 'all' or
+                getattr(self, 'active_min_bytes', None) is not None or
+                getattr(self, 'active_max_bytes', None) is not None)
 
     def _on_destroy(self, event):
         if getattr(event, 'widget', None) is not self.top:
@@ -688,6 +706,22 @@ class ThumbnailViewerWindow:
                 getattr(self.app, '_deletion_active', False) or
                 getattr(self.app, '_closing', False)):
             return
+        self._confirm_and_delete_paths(paths, 'confirm_delete_selected_msg')
+
+    def delete_filtered(self):
+        """Confirm and delete all records in the current filtered result."""
+        if (not self._has_active_filter() or not getattr(self, 'all_images', []) or
+                getattr(self, '_deletion_active', False) or
+                getattr(self.app, '_deletion_active', False) or
+                getattr(self.app, '_closing', False) or
+                getattr(self, '_close_requested', False) or
+                getattr(self, '_closed', False)):
+            return
+        paths = [item['path'] for item in self.all_images]
+        self._confirm_and_delete_paths(paths, 'confirm_delete_filtered_msg')
+
+    def _confirm_and_delete_paths(self, paths, message_key):
+        """Resolve immutable deletion records and run the shared confirmation flow."""
         get_records = getattr(self.app, 'get_deletion_records', None)
         if hasattr(self.app, 'media_files') and callable(get_records):
             records = list(get_records(paths))
@@ -700,7 +734,7 @@ class ThumbnailViewerWindow:
             started = False
             try:
                 dialog = ConfirmationDialog(self.top, self.app, self.year, self.month, paths,
-                                            message_key='confirm_delete_selected_msg',
+                                            message_key=message_key,
                                             total_file_count=len(records), deletion_records=records)
                 self.top.wait_window(dialog.top)
                 if (dialog.confirmed and not getattr(self, '_closed', False) and
@@ -721,7 +755,7 @@ class ThumbnailViewerWindow:
                     set_active(False)
         else:
             if messagebox.askyesno(self.app._('confirm_delete_title'),
-                                   self.app._('confirm_delete_selected_msg', len(paths)), parent=self.top):
+                                   self.app._(message_key, len(paths)), parent=self.top):
                 self._begin_deletion(paths)
 
     def _begin_deletion(self, records):
@@ -834,7 +868,6 @@ class ThumbnailViewerWindow:
         if hasattr(self, 'status_label'):
             self.status_label.config(text='')
         self._deletion_active = False
-        self._update_selection_controls()
         if not file_data and hasattr(self.app, 'delete_button'):
             self.app.delete_button.config(state='disabled')
         if succeeded:
@@ -849,6 +882,7 @@ class ThumbnailViewerWindow:
             self.top.destroy()
         else:
             self.app._deletion_active = False
+            self._update_selection_controls()
 
     def delete_image(self):
         path = self.clicked_image_path

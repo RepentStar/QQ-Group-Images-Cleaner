@@ -70,6 +70,8 @@ def confirmation_message(app, year, month, count=None, message_key='confirm_dele
                         month_count=None):
     if message_key == 'confirm_delete_selected_msg':
         return app._(message_key, count)
+    if message_key == 'confirm_delete_filtered_msg':
+        return app._(message_key, count)
     if message_key == 'confirm_delete_months_msg':
         return app._(message_key, month_count, count)
     if message_key == 'confirm_delete_month_msg':

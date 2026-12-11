@@ -178,6 +178,265 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(str(viewer.next_button['state']), 'disabled')
         self.assertEqual(viewer.page_label['text'], translate('page_label', 1, 1))
 
+    def test_filtered_delete_requires_applied_filters_and_nonempty_matches(self):
+        viewer, paths = self.filtered_viewer([
+            ('image', 'original'), ('video', 'original')], [10, 20])
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        viewer.minimum_size_var.set('0.00001')
+        viewer.maximum_size_var.set('0.00002')
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        viewer.maximum_size_var.set('invalid')
+        with patch('lib.ThumbnailViewerWindow.messagebox.showerror'):
+            viewer.apply_size_filter()
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+
+        for minimum, maximum in [('0', ''), ('', '0.00002')]:
+            viewer.minimum_size_var.set(minimum)
+            viewer.maximum_size_var.set(maximum)
+            viewer.apply_size_filter()
+            self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+        viewer.maximum_size_var.set('invalid')
+        with patch('lib.ThumbnailViewerWindow.messagebox.showerror'):
+            viewer.apply_size_filter()
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+        viewer.minimum_size_var.set('')
+        viewer.maximum_size_var.set('')
+        viewer.apply_size_filter()
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        self.choose_category(viewer, 'video')
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+        self.choose_category(viewer, 'thumbnail')
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        self.choose_category(viewer, 'all')
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+
+    def test_filtered_delete_availability_survives_sort_and_page_changes(self):
+        viewer, paths = self.filtered_viewer([('image', 'original')] * 5, page_size='2')
+        self.choose_category(viewer, 'image')
+        viewer.change_page(1)
+        self.assertEqual(viewer.current_page, 2)
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+        viewer.sort_option.set(translate('sort_size_asc'))
+        viewer.sort_and_update()
+        viewer.items_per_page.set('1')
+        viewer._on_page_size_change()
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+        self.choose_category(viewer, 'all')
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+
+    def test_filtered_delete_handler_rechecks_guards_even_when_called_directly(self):
+        viewer, paths = self.filtered_viewer([('image', 'original')])
+        with patch('lib.ThumbnailViewerWindow.ConfirmationDialog') as dialog, \
+                patch('lib.ThumbnailViewerWindow.messagebox.askyesno') as fallback:
+            viewer.delete_filtered()  # Default filter must never mean the entire month.
+            self.choose_category(viewer, 'video')
+            viewer.delete_filtered()  # Active but empty.
+            self.choose_category(viewer, 'image')
+            for owner, attribute in [(viewer, '_deletion_active'),
+                                     (viewer.app, '_deletion_active'),
+                                     (viewer.app, '_closing'), (viewer, '_close_requested'),
+                                     (viewer, '_closed')]:
+                with self.subTest(attribute=attribute, owner=type(owner).__name__):
+                    setattr(owner, attribute, True)
+                    viewer._update_selection_controls()
+                    self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+                    viewer.delete_filtered()
+                    setattr(owner, attribute, False)
+            dialog.assert_not_called()
+            fallback.assert_not_called()
+            viewer._request_close()
+            viewer.delete_filtered()  # Destroy also clears the app reference.
+
+    def filtered_deletion_viewer(self):
+        viewer, paths = self.filtered_viewer([
+            ('image', 'original'), ('video', 'original'), ('video', 'original'),
+            ('video', 'original'), ('image', 'thumbnail'), ('video', 'original'),
+            ('video', 'original')], [30, 10, 20, 30, 30, 40, 50], page_size='1')
+        app = viewer.app
+        app.file_data = {2026: {3: {'paths': list(paths), 'size': 210}}}
+        app.update_treeview = lambda: None
+        app.active_changes = []
+        app.set_operation_active = app.active_changes.append
+        app.resolved, app.executed = [], []
+        def resolve(targets):
+            app.resolved.append(list(targets))
+            return [app.media_files[path] for path in targets]
+        app.get_deletion_records = resolve
+        def execute(records, progress=None):
+            app.executed.append(list(records))
+            for item in records:
+                os.remove(item.path)
+            return DeletionResult([item.path for item in records], [])
+        app.execute_deletion = execute
+        viewer.minimum_size_var.set('0.00002')
+        viewer.maximum_size_var.set('0.00004')
+        viewer.apply_size_filter()
+        self.choose_category(viewer, 'video')
+        return viewer, app, paths
+
+    def test_filtered_delete_confirms_and_executes_all_combined_matches_across_pages(self):
+        viewer, app, paths = self.filtered_deletion_viewer()
+        expected = [paths[5], paths[3], paths[2]]
+        frozen = [app.media_files[path] for path in expected]
+        viewer._apply_selection(paths[5])
+        observed = []
+        def confirm(dialog):
+            observed.append((dialog._paths, dialog.deletion_records, dialog._confirmation_count,
+                             set(viewer.selected_paths)))
+            self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+            # Changing live metadata cannot alter the already confirmed record set.
+            app.media_files[paths[3]] = record(paths[3])
+            dialog.confirm()
+        with self.answer_confirmation(confirm):
+            viewer.delete_filtered_button.invoke()
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        self.assertNotIn(False, app.active_changes)
+        pump(self.root, lambda: not viewer._deletion_active)
+        self.assertEqual(observed, [(expected, tuple(frozen), 3, {paths[5]})])
+        self.assertEqual(app.resolved, [expected])
+        self.assertEqual(app.executed, [frozen])
+        self.assertTrue(all(actual is original for actual, original in zip(app.executed[0], frozen)))
+        self.assertEqual([os.path.exists(path) for path in paths],
+                         [True, True, False, False, True, False, True])
+        self.assertEqual(app.file_data[2026][3]['size'], 120)
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        self.assertIs(self.root.grab_current(), viewer.top)
+        self.choose_category(viewer, 'all')
+        viewer.minimum_size_var.set('')
+        viewer.maximum_size_var.set('')
+        viewer.apply_size_filter()
+        self.assertEqual({item['path'] for item in viewer.all_images},
+                         {paths[0], paths[1], paths[4], paths[6]})
+
+    def test_cancelled_filtered_delete_preserves_selection_files_and_guard(self):
+        viewer, app, paths = self.filtered_deletion_viewer()
+        viewer._apply_selection(paths[5])
+        before = list(viewer.all_images)
+        with self.answer_confirmation(lambda dialog: dialog.cancel()):
+            viewer.delete_filtered()
+        self.assertEqual(app.executed, [])
+        self.assertEqual(app.active_changes, [True, False])
+        self.assertEqual(viewer.all_images, before)
+        self.assertEqual(viewer.selected_paths, {paths[5]})
+        self.assertTrue(all(os.path.exists(path) for path in paths))
+        self.assertIs(self.root.grab_current(), viewer.top)
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+
+    def test_filtered_delete_partial_failure_retains_other_pages_for_retry(self):
+        viewer, app, paths = self.filtered_deletion_viewer()
+        expected = [paths[5], paths[3], paths[2]]
+        attempts = []
+        def execute(records, progress=None):
+            attempts.append([item.path for item in records])
+            succeeded = [paths[3]] if len(attempts) == 1 else [paths[5], paths[2]]
+            for path in succeeded:
+                os.remove(path)
+            return DeletionResult(succeeded, [paths[5], paths[2]] if len(attempts) == 1 else [])
+        app.execute_deletion = execute
+        with self.answer_confirmation(lambda dialog: dialog.confirm()), \
+                patch('lib.ThumbnailViewerWindow.messagebox.showerror') as error:
+            viewer.delete_filtered()
+            pump(self.root, lambda: not viewer._deletion_active)
+        self.assertEqual([[item['path'] for item in group] for group in viewer.page_groups],
+                         [[paths[5]], [], [paths[2]]])
+        self.assertEqual(viewer.selected_paths, {paths[5]})
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[5], paths[2]])
+        self.assertEqual(app.file_data[2026][3]['size'], 180)
+        self.assertIn(os.path.basename(paths[2]), error.call_args.args[1])
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+        counts = []
+        def retry(dialog):
+            counts.append(dialog._confirmation_count)
+            dialog.confirm()
+        with self.answer_confirmation(retry):
+            viewer.delete_filtered()
+            pump(self.root, lambda: not viewer._deletion_active)
+        self.assertEqual(attempts, [expected, [paths[5], paths[2]]])
+        self.assertEqual(counts, [2])
+        self.assertEqual(viewer.all_images, [])
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+
+    def test_filtered_delete_empty_current_page_immediately_retries_all_failed_matches(self):
+        viewer, app, paths = self.filtered_deletion_viewer()
+        attempts, confirmed_paths = [], []
+        def execute(records, progress=None):
+            attempts.append([item.path for item in records])
+            succeeded = [paths[5]] if len(attempts) == 1 else [paths[3], paths[2]]
+            for path in succeeded:
+                os.remove(path)
+            return DeletionResult(succeeded, [paths[3], paths[2]] if len(attempts) == 1 else [])
+        app.execute_deletion = execute
+        def confirm(dialog):
+            confirmed_paths.append(list(dialog._paths))
+            dialog.confirm()
+        with self.answer_confirmation(confirm), \
+                patch('lib.ThumbnailViewerWindow.messagebox.showerror'):
+            viewer.delete_filtered_button.invoke()
+            pump(self.root, lambda: not viewer._deletion_active)
+            self.assertEqual(viewer.current_page, 1)
+            self.assertEqual(viewer.images_on_page, [])
+            self.assertEqual([item['path'] for item in viewer.all_images], [paths[3], paths[2]])
+            self.assertFalse(app._deletion_active)
+            self.assertFalse(app.active_changes[-1])
+            self.assertEqual(str(viewer.delete_filtered_button['state']), 'normal')
+            # No navigation, Tk update, or manual control refresh before retry.
+            viewer.delete_filtered_button.invoke()
+            pump(self.root, lambda: not viewer._deletion_active)
+        expected = [[paths[5], paths[3], paths[2]], [paths[3], paths[2]]]
+        self.assertEqual(confirmed_paths, expected)
+        self.assertEqual(attempts, expected)
+        self.assertEqual(app.resolved, expected)
+        self.assertEqual(viewer.all_images, [])
+        self.assertEqual(str(viewer.delete_filtered_button['state']), 'disabled')
+        self.assertFalse(app._deletion_active)
+        self.assertFalse(app.active_changes[-1])
+
+    def test_filtered_confirmation_has_localized_scope_count_summary_and_impact(self):
+        from lib.QQCleanerApp import QQCleanerApp
+        paths = [self.image('confirm-{}.png'.format(index)) for index in range(3)]
+        app = QQCleanerApp.__new__(QQCleanerApp)
+        app.media_files = {path: record(path) for path in paths}
+        for language, scope, count, permanent in [
+                ('zh', '当前筛选', '3 个文件', '永久删除'),
+                ('en', 'current filters', '3 files', 'permanently delete')]:
+            with self.subTest(language=language):
+                app.lang = language
+                dialog = ConfirmationDialog(self.root, app, 2026, 3, paths,
+                                            message_key='confirm_delete_filtered_msg',
+                                            deletion_records=list(app.media_files.values()))
+                text = dialog.message_label['text']
+                self.assertIn(scope, text)
+                self.assertIn(count, text)
+                self.assertIn(permanent, text.lower())
+                self.assertIn(app.deletion_summary(list(app.media_files.values())), text)
+                self.assertIn(I18N_STRINGS[language]['media_delete_impact'], text)
+                pump(self.root, lambda: dialog._preview_complete)
+                dialog.cancel()
+
+    def test_localized_filtered_delete_toolbar_fits_actual_minimum_geometry(self):
+        self.root.deiconify()
+        for language in ('zh', 'en'):
+            with self.subTest(language=language):
+                app = SimpleNamespace(_=lambda key, *args: I18N_STRINGS[language][key].format(*args))
+                with patch.object(ThumbnailViewerWindow, 'load_image_data'):
+                    viewer = ThumbnailViewerWindow(self.root, app, [], 2026, 3)
+                viewer.top.geometry('800x600')
+                viewer.selection_label.config(text=app._('selection_count', 100))
+                viewer.status_label.config(text=app._('status_deleting', 1000, 1000))
+                self.root.update()
+                controls = [viewer.delete_filtered_button, viewer.delete_button,
+                            viewer.selection_label, viewer.status_label, viewer.delete_progress]
+                for control in controls:
+                    self.assertTrue(control.winfo_ismapped())
+                    self.assertGreaterEqual(control.winfo_x(), 0)
+                    self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth())
+                    self.assertLessEqual(control.winfo_rootx() + control.winfo_width(),
+                                         viewer.top.winfo_rootx() + 800)
+                self.assertEqual(viewer.delete_filtered_button['text'],
+                                 '删除筛选结果' if language == 'zh' else 'Delete filtered results')
+                self.assertEqual(viewer.delete_filtered_button['style'], viewer.delete_button['style'])
+                viewer._request_close()
+
     def test_localized_filter_row_fits_minimum_width_beneath_toolbar(self):
         self.root.deiconify()
         self.root.update()
