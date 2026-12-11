@@ -26,6 +26,57 @@ _read_file = _kernel.ReadFile
 _read_file.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
                        ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
 _read_file.restype = wintypes.BOOL
+_get_volume_path_name = _kernel.GetVolumePathNameW
+_get_volume_path_name.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+_get_volume_path_name.restype = wintypes.BOOL
+_get_drive_type = _kernel.GetDriveTypeW
+_get_drive_type.argtypes = (wintypes.LPCWSTR,)
+_get_drive_type.restype = wintypes.UINT
+_get_volume_information = _kernel.GetVolumeInformationW
+_get_volume_information.argtypes = (
+    wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD)
+_get_volume_information.restype = wintypes.BOOL
+
+
+def _volume_path(path):
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not _get_volume_path_name(path, buffer, len(buffer)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return buffer.value
+
+
+def _drive_type(root):
+    return _get_drive_type(root)
+
+
+def _volume_info(root):
+    name = ctypes.create_unicode_buffer(261)
+    filesystem = ctypes.create_unicode_buffer(261)
+    serial, maximum, flags = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+    if not _get_volume_information(root, name, len(name), ctypes.byref(serial),
+                                   ctypes.byref(maximum), ctypes.byref(flags),
+                                   filesystem, len(filesystem)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return filesystem.value, serial.value
+
+
+def is_local_cache_volume(path, memo=None):
+    """Return whether path resolves to a fixed NTFS/ReFS volume this scan queried."""
+    if path.startswith('\\\\'):
+        return False
+    memo = memo if memo is not None else {}
+    try:
+        root = _volume_path(path)
+        if root in memo:
+            return memo[root]
+        filesystem, serial = _volume_info(root) if _drive_type(root) == 3 else ('', 0)
+        eligible = bool(serial and filesystem.upper() in ('NTFS', 'REFS'))
+    except Exception:
+        return False
+    memo[root] = eligible
+    return eligible
 
 
 class _ByHandleInfo(ctypes.Structure):

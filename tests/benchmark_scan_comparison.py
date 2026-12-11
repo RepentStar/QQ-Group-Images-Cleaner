@@ -1,5 +1,8 @@
 """Synthetic scan A/B benchmark; subprocess isolation and complete result checks.
 
+The fixture builder creates/reuses synthetic data. The performance benchmark leaves
+supplied targets untouched; its one-file-change scenario uses temporary clones.
+
 Example (use the project's Python environment):
   python tests/benchmark_scan_comparison.py --baseline C:/path/to/baseline \
     --data C:/temp/qq-scan-benchmark --output docs/benchmarks/scan-comparison.json
@@ -7,7 +10,6 @@ Example (use the project's Python environment):
 
 import argparse
 import cProfile
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -56,7 +58,8 @@ def _worker(source, target, profile):
     os.environ['QQ_SCAN_SOURCE'] = source
     namespace = runpy.run_path(str(Path(__file__).with_name('benchmark_scan_performance.py')))
     scan_target = namespace['_target'](target, None)
-    measurement = namespace['benchmark'](scan_target, 1)
+    measurement = namespace['benchmark'](
+        scan_target, 1, include_scenarios=namespace['MediaKindCache'] is not None)
     scanner = namespace['scan_targets']
     profiler = cProfile.Profile()
     if profile:
@@ -71,11 +74,9 @@ def _worker(source, target, profile):
                             'cumulative_seconds': cumulative})
         measurement['profile'] = sorted(entries, key=lambda item: item['cumulative_seconds'],
                                         reverse=True)[:35]
-    records = sorted((tuple(item), getattr(item.stat_identity, 'ancestors', None))
-                     for item in result.files)
-    canonical = json.dumps((records, result.skipped_counts, result.errors),
-                           ensure_ascii=False, sort_keys=True).encode('utf-8')
-    measurement['result_sha256'] = hashlib.sha256(canonical).hexdigest()
+    measurement['worker_result_sha256'] = namespace['_result_digest'](result)
+    if measurement['result_sha256'] != measurement['worker_result_sha256']:
+        raise RuntimeError('benchmark timing and worker results differ')
     print(json.dumps(measurement, ensure_ascii=False))
 
 
@@ -99,11 +100,24 @@ def main():
     current = str(Path(__file__).resolve().parent.parent)
     targets = _fixtures(Path(args.data), args.files)
     report = {'environment': {'platform': platform.platform(), 'python': sys.version,
-                               'data': str(Path(args.data).resolve()),
-                               'files_per_dataset': args.files,
-                               'rounds': args.rounds,
-                               'baseline': args.baseline, 'optimized': current},
-              'datasets': {}}
+                                'data': str(Path(args.data).resolve()),
+                                'files_per_dataset': args.files,
+                                'rounds': args.rounds,
+                                'baseline': args.baseline, 'optimized': current,
+                                'baseline_revision': subprocess.check_output(
+                                    ['git', '-C', args.baseline, 'rev-parse', 'HEAD'],
+                                    encoding='utf-8').strip(),
+                                'optimized_revision': subprocess.check_output(
+                                    ['git', '-C', current, 'rev-parse', 'HEAD'],
+                                    encoding='utf-8').strip(),
+                                'command': [sys.executable, str(Path(__file__).resolve()),
+                                            '--baseline', args.baseline, '--data', args.data,
+                                            '--output', args.output, '--files', str(args.files),
+                                            '--rounds', str(args.rounds)]},
+              'datasets': {}, 'notes': [
+                  'Legacy top-level fields describe uncached scanning.',
+                  'Counter and stage-time passes are instrumented separately from timing.',
+                  'A baseline without cache support is marked cache_supported=false.']}
     for name, path in targets:
         runs = {'baseline': [], 'optimized': []}
         for round_index in range(args.rounds):
@@ -119,7 +133,7 @@ def main():
                 runs[label].append(json.loads(finished.stdout))
         hashes = {item['result_sha256'] for values in runs.values() for item in values}
         if len(hashes) != 1:
-            raise RuntimeError('scan record mismatch: ' + name)
+            raise RuntimeError('complete scan result mismatch: ' + name)
         summary = {}
         for label, values in runs.items():
             times = [item['seconds'][0] for item in values]
@@ -130,6 +144,15 @@ def main():
                               'median_cpu_seconds': statistics.median(
                                   item['cpu_seconds'][0] for item in values)}
         summary['speedup'] = summary['baseline']['median_seconds'] / summary['optimized']['median_seconds']
+        cache_modes = {}
+        for mode in ('cache_cold', 'cache_warm'):
+            values = [item[mode]['median_seconds'] for item in runs['optimized']]
+            cache_modes[mode] = {'median_seconds': statistics.median(values),
+                                 'min_seconds': min(values), 'max_seconds': max(values)}
+        cache_modes['warm_counters'] = runs['optimized'][-1]['cache_warm']['counters']
+        cache_modes['capacity_thrash'] = runs['optimized'][-1].get('capacity_thrash')
+        cache_modes['small_change'] = runs['optimized'][-1].get('small_change')
+        summary['optimized_cache'] = cache_modes
         report['datasets'][name] = {'summary': summary, 'runs': runs}
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)

@@ -10,10 +10,13 @@ import re
 import stat
 from collections import Counter, namedtuple
 
+from lib.media_cache import MediaKindCache
 from lib.media_types import DeletionResult, MediaFile, ScanResult
 
 
 _HEADER_LIMIT = 4096
+_MEDIA_TYPE_RULES_VERSION = 1
+_MEDIA_KIND_CACHE = MediaKindCache()
 _MONTH = re.compile(r'^[0-9]{4}-(0[1-9]|1[0-2])$')
 _ORIGINAL_ID = re.compile(r'^([a-fA-F0-9]{32})(?:_[0-9]+)?$')
 _COVER_ID = re.compile(r'^([a-fA-F0-9]{32})_0$')
@@ -86,6 +89,16 @@ def _regular_file_info(path):
 def _same_file(first, second):
     return (first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns) == (
         second.st_dev, second.st_ino, second.st_size, second.st_mtime_ns)
+
+
+def _cache_eligible(path, volume_memo):
+    if os.name != 'nt':
+        return False
+    try:
+        from lib.windows_scan import is_local_cache_volume
+        return is_local_cache_volume(path, volume_memo)
+    except Exception:
+        return False
 
 
 def _vint(header, start, keep_marker=False):
@@ -260,13 +273,15 @@ def _entry_stat(entry, device):
                      getattr(info, 'st_file_attributes', 0))
 
 
-def scan_targets(targets, progress=None):
+def scan_targets(targets, progress=None, cache=None):
     """Scan precise allowlisted scopes, returning records and recoverable diagnostics.
 
     Progress counts unique candidate files; directory exclusions appear in skipped_counts.
     Every media read is limited to the first 4096 bytes.
     """
     skipped, errors, candidates, seen = Counter(), [], [], set()
+    cache_seen, successful_roots, protected_roots = set(), [], []
+    volume_memo = {}
     for target in targets:
         root, category_root = _absolute(target.root), _absolute(target.category_root)
         if (not _category_root_valid(category_root, target.category, target.layout)
@@ -278,7 +293,17 @@ def scan_targets(targets, progress=None):
             device = root_ancestors[0][1][0]
         except (OSError, ValueError) as error:
             errors.append('{}: {}'.format(root, error))
+            if cache is not None:
+                protected_roots.append(root)
             continue
+        cache_enabled = False
+        if cache is not None and device:
+            try:
+                cache_enabled = bool(_cache_eligible(root, volume_memo))
+            except Exception:
+                pass
+        if cache is not None and not cache_enabled:
+            protected_roots.append(root)
         ancestor_cache = {_key(root): root_ancestors}
 
         def directory_ancestors(path, entries):
@@ -295,8 +320,10 @@ def scan_targets(targets, progress=None):
         root_role = (root_parts[1].lower() if target.layout == 'ntqq'
                      and len(root_parts) == 2 else None)
         pending = [(root, (), root_ancestors[0][1], root_month, root_role)]
+        target_failed = False
         while pending:
             directory, directory_entries, identity, month, role = pending.pop()
+            error_count = len(errors)
             for entry in _entries(directory, errors, identity):
                 path = entry.path
                 try:
@@ -337,23 +364,45 @@ def scan_targets(targets, progress=None):
                             else:
                                 candidates.append((path, root, target.category, layout,
                                                    info, directory_ancestors(directory,
-                                                                              directory_entries)))
+                                                                              directory_entries),
+                                                   (_key(path), info.st_dev, info.st_ino,
+                                                    info.st_size, info.st_mtime_ns,
+                                                    _MEDIA_TYPE_RULES_VERSION)
+                                                   if cache_enabled and info.st_dev and info.st_ino
+                                                   else None))
                     else:
                         skipped['non_regular'] += 1
                 except (OSError, ValueError) as error:
                     errors.append('{}: {}'.format(path, error))
+                    target_failed = True
+            if len(errors) > error_count:
+                target_failed = True
+        if cache is not None:
+            if target_failed:
+                protected_roots.append(root)
+            else:
+                successful_roots.append(root)
     files = []
     total = len(candidates)
     interval = max(1, (total + 99) // 100)
-    for index, (path, root, category, (role, storage_month), info, ancestors) in enumerate(candidates, 1):
+    for index, (path, root, category, (role, storage_month), info, ancestors,
+                cache_key) in enumerate(candidates, 1):
         try:
-            kind, after = _read_kind_snapshot(path)
-            if after is None:
-                after = _regular_file_info(path)
-            changed = not _same_file(info, after)
-            if os.name != 'nt':
-                current_path = _regular_file_info(path)
-                changed = changed or not _same_file(after, current_path)
+            if cache_key is not None:
+                cache_seen.add(cache_key[0])
+            hit, kind = cache.get(cache_key) if cache_key is not None else (False, None)
+            if hit:
+                changed = False
+            else:
+                kind, after = _read_kind_snapshot(path)
+                if after is None:
+                    after = _regular_file_info(path)
+                changed = not _same_file(info, after)
+                if os.name != 'nt':
+                    current_path = _regular_file_info(path)
+                    changed = changed or not _same_file(after, current_path)
+                if not changed and cache_key is not None:
+                    cache.put(cache_key, kind)
             if changed:
                 skipped['changed'] += 1
             elif kind != _expected_kind(category, role):
@@ -369,6 +418,8 @@ def scan_targets(targets, progress=None):
             errors.append('{}: {}'.format(path, error))
         if progress and (index % interval == 0 or index == total):
             progress(index, total)
+    if cache is not None and successful_roots:
+        cache.prune(successful_roots, cache_seen, protected_roots)
     if progress and not total:
         progress(0, 0)
     return ScanResult(_pair_previews(files), dict(skipped), errors)

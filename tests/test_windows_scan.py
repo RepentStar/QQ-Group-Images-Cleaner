@@ -11,6 +11,50 @@ from unittest.mock import patch
 
 @unittest.skipUnless(os.name == 'nt', 'Windows batch directory enumeration')
 class WindowsScanTests(unittest.TestCase):
+    def test_cache_volume_qualification_uses_actual_root_and_per_scan_memo(self):
+        from lib import windows_scan
+        roots = []
+
+        def volume_path(path):
+            roots.append(path)
+            return 'C:\\mounted\\'
+
+        def volume_info(root):
+            return 'NTFS', 123
+
+        memo = {}
+        with patch.object(windows_scan, '_volume_path', side_effect=volume_path, create=True), \
+                patch.object(windows_scan, '_drive_type', return_value=3, create=True) as drive, \
+                patch.object(windows_scan, '_volume_info', side_effect=volume_info, create=True) as info:
+            self.assertTrue(windows_scan.is_local_cache_volume('C:\\mounted\\Pic', memo))
+            self.assertTrue(windows_scan.is_local_cache_volume('C:\\mounted\\Video', memo))
+            self.assertEqual(info.call_count, 1)
+            self.assertEqual(drive.call_args.args[0], 'C:\\mounted\\')
+            self.assertTrue(windows_scan.is_local_cache_volume('C:\\mounted\\Pic', {}))
+            self.assertEqual(info.call_count, 2)
+        self.assertEqual(len(roots), 3)
+
+    def test_cache_volume_qualification_rejects_remote_unknown_and_query_failure(self):
+        from lib import windows_scan
+
+        for drive_type, filesystem, serial, succeeded in ((4, 'NTFS', 1, 1),
+                                                        (3, 'FAT32', 1, 1),
+                                                        (3, 'NTFS', 0, 1),
+                                                        (3, 'ReFS', 1, 0),
+                                                        (0, 'NTFS', 1, 1)):
+            with self.subTest(drive=drive_type, filesystem=filesystem, serial=serial):
+                def volume_info(root):
+                    if not succeeded:
+                        raise OSError('volume query failed')
+                    return filesystem, serial
+                with patch.object(windows_scan, '_volume_path', return_value='Z:\\', create=True), \
+                        patch.object(windows_scan, '_drive_type', return_value=drive_type, create=True), \
+                        patch.object(windows_scan, '_volume_info', side_effect=volume_info, create=True):
+                    self.assertFalse(windows_scan.is_local_cache_volume('Z:\\Pic', {}))
+        with patch.object(windows_scan, '_volume_path', side_effect=OSError('query failed'), create=True):
+            self.assertFalse(windows_scan.is_local_cache_volume('C:\\Pic', {}))
+        self.assertFalse(windows_scan.is_local_cache_volume('\\\\server\\share\\Pic', {}))
+
     def test_handle_header_read_returns_kind_and_matching_file_snapshot(self):
         from lib.windows_scan import read_kind_snapshot
         with tempfile.TemporaryDirectory() as root:
