@@ -32,20 +32,45 @@ class NTQQAppTests(unittest.TestCase):
                    for c in categories]
         return DataSource(account, 'ntqq', str(root), ['manual'], targets)
 
-    def test_multiple_sources_require_explicit_choice_and_switch_invalidates_results(self):
-        first, second = self.source('C:/first'), self.source('C:/second')
-        self.app.apply_discovery(DiscoveryResult([first, second], []))
-        self.assertIsNone(self.app.selected_source)
-        self.assertEqual(str(self.app.scan_button.cget('state')), 'disabled')
-        self.app.source_selector.current(1)
+    def legacy_source(self, root, account='12345'):
+        target = ScanTarget(str(Path(root) / 'Image' / 'Group2'), 'legacy_image',
+                            'legacy', str(Path(root) / 'Image' / 'Group2'))
+        return DataSource(account, 'legacy', str(root), ['manual'], [target])
+
+    def test_multiple_sources_auto_selects_first_legacy_and_keeps_all_choices(self):
+        first = self.source('C:/first')
+        legacy = self.legacy_source('C:/legacy')
+        second_legacy = self.legacy_source('D:/legacy')
+        with patch('lib.QQCleanerApp.QQNumberDialog', return_value=SimpleNamespace(result='12345')), \
+                patch('lib.qq_storage.discover_sources',
+                      return_value=DiscoveryResult([first, legacy, second_legacy], [])):
+            self.app.auto_select_folder()
+        self.assertEqual(self.app.selected_source, legacy)
+        self.assertEqual(len(self.app.source_selector['values']), 3)
+        self.assertEqual(self.app.source_selector.current(), 1)
+        self.assertEqual(self.app.status_label.cget('text'),
+                         '发现 3 个数据源，已自动选择旧版 Group2')
+        self.app.source_selector.current(0)
         self.app.on_source_changed()
-        self.assertEqual(self.app.selected_source, second)
+        self.assertEqual(self.app.selected_source, first)
         self.app.media_files = {'old': media('old')}
         self.app.rebuild_file_data()
-        self.app.source_selector.current(0)
+        self.app.source_selector.current(2)
         self.app.on_source_changed()
         self.assertEqual(self.app.media_files, {})
         self.assertEqual(self.app.file_data, {})
+
+    def test_multiple_ntqq_sources_auto_selects_first_and_reports_edition_in_english(self):
+        first, second = self.source('C:/first'), self.source('D:/second')
+        self.app.set_language('en')
+        with patch('lib.QQCleanerApp.QQNumberDialog', return_value=SimpleNamespace(result='12345')), \
+                patch('lib.qq_storage.discover_sources', return_value=DiscoveryResult([first, second], [])):
+            self.app.auto_select_folder()
+        self.assertEqual(self.app.selected_source, first)
+        self.assertEqual(self.app.source_selector.current(), 0)
+        self.assertEqual(len(self.app.source_selector['values']), 2)
+        self.assertEqual(self.app.status_label.cget('text'),
+                         'Found 2 data sources. Automatically selected NTQQ.')
 
     def test_same_account_sources_can_be_compared_before_selecting(self):
         first = self.source('C:/default/12345')._replace(discovered_from=['default Documents directory'])
@@ -66,6 +91,15 @@ class NTQQAppTests(unittest.TestCase):
         self.assertIn('12345', text)
         self.assertIsNone(self.app.selected_source)
         details.destroy()
+
+    def test_manual_selection_with_multiple_sources_keeps_explicit_choice(self):
+        first, legacy = self.source('C:/first'), self.legacy_source('C:/legacy')
+        with patch('lib.qq_storage.resolve_selection', return_value=DiscoveryResult([first, legacy], [])):
+            self.app.set_folder_path('C:/')
+        self.assertIsNone(self.app.selected_source)
+        self.assertEqual(self.app.source_selector.current(), -1)
+        self.assertEqual(str(self.app.scan_button.cget('state')), 'disabled')
+        self.assertEqual(self.app.status_label.cget('text'), self.app._('status_choose_source', 2))
 
     def test_partial_pic_target_stays_local_and_category_change_invalidates_scan(self):
         target = ScanTarget('C:/account/nt_qq/nt_data/Pic/2026-03/Ori', 'image',
@@ -88,6 +122,8 @@ class NTQQAppTests(unittest.TestCase):
                 patch('lib.qq_storage.discover_sources', return_value=DiscoveryResult([source], [])):
             self.app.auto_select_folder()
         self.assertEqual(self.app.selected_source, source)
+        self.assertEqual(self.app.status_label.cget('text'),
+                         self.app._('status_folder_selected', ', '.join(target.root for target in source.targets)))
         with patch('lib.QQCleanerApp.QQNumberDialog', return_value=SimpleNamespace(result='１２３')), \
                 patch('lib.qq_storage.discover_sources') as discover, \
                 patch('lib.QQCleanerApp.messagebox.showerror'):

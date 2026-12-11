@@ -1,6 +1,6 @@
 [project]
 name = "qq-group-images-cleaner"
-version = "2.0.0"
+version = "2.0.1"
 description = "Windows QQ 聊天图片与视频清理工具，支持 NTQQ 群聊、私聊媒体及旧版 Group2 缓存。"
 readme = "README.md"
 requires-python = ">=3.7"

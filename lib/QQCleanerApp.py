@@ -391,7 +391,7 @@ class QQCleanerApp:
         from lib.qq_storage import discover_sources
         roots = ([str(Path(self.selected_source.account_root).parent)]
                  if self.selected_source else None)
-        self.apply_discovery(discover_sources(qq_number, roots=roots))
+        self.apply_discovery(discover_sources(qq_number, roots=roots), auto_select=True)
 
     def get_documents_path(self):
         from lib.qq_storage import get_documents_path
@@ -444,7 +444,7 @@ class QQCleanerApp:
         text.config(state='disabled')
         return top
 
-    def apply_discovery(self, result):
+    def apply_discovery(self, result, auto_select=False):
         if self._operation_active:
             return
         self.sources = list(result.sources)
@@ -459,6 +459,14 @@ class QQCleanerApp:
         if len(self.sources) == 1:
             self.source_selector.current(0)
             self.on_source_changed()
+        elif self.sources and auto_select:
+            selected_index = next((index for index, source in enumerate(self.sources)
+                                   if source.edition == 'legacy'), 0)
+            self.source_selector.current(selected_index)
+            self.on_source_changed()
+            edition = (self._('legacy_source') if self.selected_source.edition == 'legacy'
+                       else 'NTQQ')
+            self.status_label.config(text=self._('status_auto_selected', len(self.sources), edition))
         elif self.sources:
             self.status_label.config(text=self._('status_choose_source', len(self.sources)))
         else:
