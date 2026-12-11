@@ -74,6 +74,132 @@ class PreviewTests(unittest.TestCase):
         self.root.update()
         return viewer, paths
 
+    def filtered_viewer(self, categories, sizes=None, page_size='20'):
+        paths = [self.image('filter-{}.png'.format(index)) for index in range(len(categories))]
+        records = [MediaFile(paths[index], self.directory.name, category, role,
+                             (sizes or [index + 1 for index in range(len(categories))])[index],
+                             index, (1, 2), 2026, 3, '2026-03', None)
+                   for index, (category, role) in enumerate(categories)]
+        viewer = ThumbnailViewerWindow(self.root, self.app(records), paths, 2026, 3)
+        viewer.items_per_page.set(page_size)
+        pump(self.root, lambda: getattr(viewer, '_preview_complete_generation', -1) ==
+             viewer._preview_generation)
+        return viewer, paths
+
+    def choose_category(self, viewer, category):
+        index = ('all', 'image', 'video', 'thumbnail').index(category)
+        viewer.category_combo.current(index)
+        viewer.category_combo.event_generate('<<ComboboxSelected>>')
+
+    def enter_size(self, viewer, entry):
+        # Invoke the Tcl-registered Return command without relying on desktop focus.
+        binding = entry.bind('<Return>')
+        command = binding.split('[', 1)[1].split(' ', 1)[0]
+        entry.tk.call(command, *(['0'] * 19))
+
+    def test_category_filter_applies_immediately_and_combines_with_active_size_bounds(self):
+        viewer, paths = self.filtered_viewer([
+            ('image', 'original'), ('video', 'original'),
+            ('image', 'thumbnail'), ('image', 'original')], [10, 20, 30, 40])
+
+        viewer.minimum_size_var.set('0.00002')
+        viewer.apply_size_filter()
+        self.choose_category(viewer, 'video')
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[1]])
+        viewer.minimum_size_var.set('0.00004')  # Draft text is applied only on Apply/Enter.
+        self.choose_category(viewer, 'thumbnail')
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[2]])
+
+    def test_size_apply_and_enter_keep_previous_filter_when_input_is_invalid(self):
+        viewer, paths = self.filtered_viewer([
+            ('image', 'original'), ('video', 'original'), ('image', 'original')],
+            [10, 20, 30])
+
+        viewer.minimum_size_var.set('0.00002')
+        viewer.apply_button.invoke()
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[2], paths[1]])
+        applied = list(viewer.all_images)
+        active_minimum = viewer.active_min_bytes
+
+        viewer.maximum_size_var.set('0.00001')
+        with patch('lib.ThumbnailViewerWindow.messagebox.showerror') as error:
+            self.enter_size(viewer, viewer.maximum_size_entry)
+        self.assertEqual(viewer.all_images, applied)
+        self.assertEqual(viewer.active_min_bytes, active_minimum)
+        error.assert_called_once_with(translate('error_title'), translate('filter_invalid_range'),
+                                      parent=viewer.top)
+        viewer.maximum_size_var.set('0.00002')
+        self.enter_size(viewer, viewer.maximum_size_entry)
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[1]])
+        viewer.minimum_size_var.set('')
+        self.enter_size(viewer, viewer.minimum_size_entry)
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[1], paths[0]])
+
+    def test_filter_from_later_page_clears_selection_anchor_and_returns_to_page_one(self):
+        viewer, paths = self.filtered_viewer([('image', 'original')] * 7, page_size='2')
+        viewer.change_page(1)
+        selected = viewer.images_on_page[0]['path']
+        viewer._apply_selection(selected)
+        self.assertEqual(viewer.current_page, 2)
+        self.assertEqual(viewer.selected_paths, {selected})
+
+        self.choose_category(viewer, 'video')
+
+        self.assertEqual(viewer.current_page, 1)
+        self.assertEqual(viewer.selected_paths, set())
+        self.assertIsNone(viewer._selection_anchor)
+
+    def test_filters_keep_sort_and_page_size_and_clearing_restores_source(self):
+        viewer, paths = self.filtered_viewer([
+            ('image', 'original'), ('video', 'original'),
+            ('image', 'original'), ('video', 'original')], [10, 40, 20, 30])
+        viewer.items_per_page.set('2')
+        viewer.sort_option.set(translate('sort_size_asc'))
+        viewer.minimum_size_var.set('0.000025')
+        viewer.apply_button.invoke()
+        self.choose_category(viewer, 'video')
+        self.assertEqual(viewer.items_per_page.get(), '2')
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[3], paths[1]])
+        self.assertEqual(len(viewer.page_groups), 1)
+
+        viewer.minimum_size_var.set('')
+        viewer.maximum_size_var.set('')
+        viewer.apply_size_filter()
+        self.choose_category(viewer, 'all')
+        self.assertEqual([item['path'] for item in viewer.all_images], [paths[0], paths[2], paths[3], paths[1]])
+
+    def test_empty_filter_has_one_valid_page_and_no_cards(self):
+        viewer, _ = self.filtered_viewer([('image', 'original')], [10])
+        self.choose_category(viewer, 'video')
+        self.assertEqual(viewer.total_pages, 1)
+        self.assertEqual(viewer.images_on_page, [])
+        self.assertEqual(viewer.thumb_frames, {})
+        self.assertEqual(str(viewer.prev_button['state']), 'disabled')
+        self.assertEqual(str(viewer.next_button['state']), 'disabled')
+        self.assertEqual(viewer.page_label['text'], translate('page_label', 1, 1))
+
+    def test_localized_filter_row_fits_minimum_width_beneath_toolbar(self):
+        self.root.deiconify()
+        self.root.update()
+        for language in ('zh', 'en'):
+            with self.subTest(language=language):
+                app = SimpleNamespace(_=lambda key, *args: I18N_STRINGS[language][key].format(*args))
+                with patch.object(ThumbnailViewerWindow, 'load_image_data'):
+                    viewer = ThumbnailViewerWindow(self.root, app, [], 2026, 3)
+                viewer.top.geometry('800x600')
+                self.root.update()
+                controls = (viewer.category_combo, viewer.minimum_size_entry,
+                            viewer.maximum_size_entry, viewer.apply_button)
+                for control in controls:
+                    self.assertTrue(control.winfo_ismapped())
+                    self.assertLessEqual(control.winfo_rootx() + control.winfo_width(),
+                                         viewer.top.winfo_rootx() + viewer.top.winfo_width())
+                self.assertGreater(viewer.category_combo.winfo_rooty(), viewer.page_label.winfo_rooty())
+                self.assertEqual(viewer.category_combo['values'], tuple(
+                    I18N_STRINGS[language][key] for key in
+                    ('filter_all', 'filter_images', 'filter_videos', 'filter_thumbnails')))
+                viewer._request_close()
+
     def test_initial_preview_uses_available_canvas_width(self):
         viewer, paths = self.layout_viewer()
         self.assertGreaterEqual(viewer.canvas.winfo_width(), 720)
@@ -257,7 +383,22 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(viewer.photo_references, {})
         self.assertIsNone(viewer.items_per_page)
         self.assertIsNone(viewer.sort_option)
+        self.assertIsNone(viewer.category_var)
+        self.assertIsNone(viewer.minimum_size_var)
+        self.assertIsNone(viewer.maximum_size_var)
         self.assertNotIn(poll_id, self.root.tk.call('after', 'info'))
+
+    def test_filters_set_before_metadata_arrives_apply_to_complete_source(self):
+        image_path, video_path = self.image('early.png'), self.image('early-video.png')
+        with patch.object(ThumbnailViewerWindow, 'load_image_data'):
+            viewer = ThumbnailViewerWindow(self.root, self.app([]), [], 2026, 3)
+        self.choose_category(viewer, 'video')
+        viewer._results.put(('metadata', viewer._metadata_generation, [
+            {'path': image_path, 'size': 10, 'time': 1, 'category': 'image'},
+            {'path': video_path, 'size': 20, 'time': 2, 'category': 'video'}]))
+        viewer._poll_results()
+        self.assertEqual([item['path'] for item in viewer.all_images], [video_path])
+        self.assertEqual(len(viewer.source_images), 2)
 
     def modal_viewer(self):
         path = os.path.join(self.directory.name, 'clip.mp4')

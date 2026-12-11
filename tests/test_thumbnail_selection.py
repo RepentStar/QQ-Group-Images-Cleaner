@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from decimal import Decimal
 
 from lib.ThumbnailViewerWindow import ThumbnailViewerWindow
 
@@ -12,6 +13,75 @@ class ThumbnailSelectionTests(unittest.TestCase):
             path: _Frame(x, 0, 10, 10)
             for path, x in [('old.jpg', 0), ('one.jpg', 20), ('two.jpg', 40)]
         }
+
+    def test_filter_items_classifies_all_categories_and_legacy_images(self):
+        items = [
+            {'path': 'image.jpg', 'category': 'image', 'role': 'original', 'size': 1},
+            {'path': 'legacy.jpg', 'category': 'legacy_image', 'size': 1},
+            {'path': 'missing.jpg', 'size': 1},
+            {'path': 'video.mp4', 'category': 'video', 'role': 'original', 'size': 1},
+            {'path': 'thumb.jpg', 'category': 'video', 'role': 'thumbnail', 'size': 1},
+        ]
+
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(items, 'all')],
+                         ['image.jpg', 'legacy.jpg', 'missing.jpg', 'video.mp4', 'thumb.jpg'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(items, 'image')],
+                         ['image.jpg', 'legacy.jpg', 'missing.jpg'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(items, 'video')],
+                         ['video.mp4'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(items, 'thumbnail')],
+                         ['thumb.jpg'])
+
+    def test_filter_items_applies_open_ended_and_combined_size_ranges(self):
+        items = [
+            {'path': 'small.jpg', 'category': 'image', 'size': 5},
+            {'path': 'medium.jpg', 'category': 'image', 'size': 10},
+            {'path': 'large.jpg', 'category': 'image', 'size': 15},
+            {'path': 'video.mp4', 'category': 'video', 'size': 10},
+        ]
+
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(
+            items, 'all', min_bytes=Decimal('10'))], ['medium.jpg', 'large.jpg', 'video.mp4'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(
+            items, 'all', max_bytes=Decimal('10'))], ['small.jpg', 'medium.jpg', 'video.mp4'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(items, 'all')],
+                         ['small.jpg', 'medium.jpg', 'large.jpg', 'video.mp4'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(
+            items, 'image', min_bytes=Decimal('10'), max_bytes=Decimal('10'))], ['medium.jpg'])
+
+    def test_filter_items_includes_exact_minimum_and_maximum(self):
+        items = [{'path': 'below', 'size': 9}, {'path': 'min', 'size': 10},
+                 {'path': 'max', 'size': 20}, {'path': 'above', 'size': 21}]
+
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(
+            items, 'all', min_bytes=Decimal('10'), max_bytes=Decimal('20'))], ['min', 'max'])
+
+    def test_parse_size_range_scales_decimal_mb_without_float_drift(self):
+        minimum, maximum = self.viewer._parse_size_range('0.0000001', '0.1')
+
+        self.assertEqual(minimum, Decimal('0.1000000'))
+        self.assertEqual(maximum, Decimal('100000.0'))
+        self.assertIsInstance(minimum, Decimal)
+        self.assertIsInstance(maximum, Decimal)
+
+    def test_filter_items_compares_fractional_byte_threshold_exactly(self):
+        items = [{'path': 'zero', 'size': 0}, {'path': 'one', 'size': 1}]
+        minimum, _ = self.viewer._parse_size_range('0.0000001', '')
+        _, maximum = self.viewer._parse_size_range('', '0.0000003')
+
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(
+            items, 'all', min_bytes=minimum)], ['one'])
+        self.assertEqual([item['path'] for item in self.viewer._filter_items(
+            items, 'all', max_bytes=maximum)], ['zero'])
+
+    def test_parse_size_range_rejects_malformed_negative_and_reversed_bounds(self):
+        for lower, upper in [('abc', ''), ('-1', ''), ('', '-0.1'), ('2', '1')]:
+            with self.subTest(lower=lower, upper=upper):
+                with self.assertRaisesRegex(ValueError, 'size'):
+                    self.viewer._parse_size_range(lower, upper)
+
+    def test_parse_size_range_accepts_blank_bounds(self):
+        self.assertEqual(self.viewer._parse_size_range('', ''), (None, None))
 
     def test_plain_click_replaces_selection(self):
         self.viewer._apply_selection('one.jpg', event=SimpleNamespace(state=0))

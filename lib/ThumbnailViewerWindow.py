@@ -2,7 +2,9 @@ import os
 import sys
 import threading
 import queue
+import re
 from collections import namedtuple
+from decimal import Decimal
 from tkinter import messagebox, ttk, Frame, Label, Scrollbar, StringVar, Canvas, Menu, Toplevel, TclError
 from lib.ToolTip import ToolTip
 from lib.ConfirmationDialog import (ConfirmationDialog, preview_data, decode_thumbnail,
@@ -31,6 +33,49 @@ def delete_paths(paths, progress_callback=None):
     return DeletionResult(succeeded, failed)
 
 class ThumbnailViewerWindow:
+    @staticmethod
+    def _parse_size_range(minimum_mb, maximum_mb):
+        """Parse optional decimal MB bounds into exact Decimal byte thresholds."""
+        decimal_pattern = re.compile(r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\Z')
+
+        def parse_bound(value):
+            if value is None or not str(value).strip():
+                return None
+            text = str(value).strip()
+            if not decimal_pattern.fullmatch(text):
+                raise ValueError('Invalid size range')
+            megabytes = Decimal(text)
+            sign, digits, exponent = megabytes.as_tuple()
+            return Decimal((sign, digits, exponent + 6))
+
+        minimum_bytes = parse_bound(minimum_mb)
+        maximum_bytes = parse_bound(maximum_mb)
+        if (minimum_bytes is not None and maximum_bytes is not None
+                and minimum_bytes > maximum_bytes):
+            raise ValueError('Invalid size range: minimum exceeds maximum')
+        return minimum_bytes, maximum_bytes
+
+    @staticmethod
+    def _filter_items(items, category='all', min_bytes=None, max_bytes=None):
+        """Filter a complete metadata list by media category and inclusive byte bounds."""
+        if category not in ('all', 'image', 'video', 'thumbnail'):
+            raise ValueError('Unknown category: {}'.format(category))
+
+        filtered = []
+        for item in items:
+            item_category = ('thumbnail' if item.get('role') == 'thumbnail' else
+                             'image' if item.get('category') in (None, 'legacy_image') else
+                             item.get('category'))
+            if category != 'all' and item_category != category:
+                continue
+            size = item.get('size', 0)
+            if min_bytes is not None and size < min_bytes:
+                continue
+            if max_bytes is not None and size > max_bytes:
+                continue
+            filtered.append(item)
+        return filtered
+
     def __init__(self, parent, app, image_paths, year, month):
         self.parent = parent
         self.app = app
@@ -47,7 +92,8 @@ class ThumbnailViewerWindow:
         self.top.transient(parent)
         self.top.grab_set()
 
-        self.all_images = [] # Will store tuples of (path, size, mtime)
+        self.all_images = [] # Filtered metadata in the current sort order.
+        self.source_images = [] # Complete month metadata, excluding successful deletions.
         self.photo_references = {} # path -> PhotoImage
         self.thumb_labels = {} # path -> Label widget
         self.thumb_frames = {} # path -> Frame widget
@@ -67,6 +113,12 @@ class ThumbnailViewerWindow:
         self.current_page = 1
         self.items_per_page = StringVar(master=self.top, value='20')
         self.sort_option = StringVar(master=self.top)
+        self.category_var = StringVar(master=self.top)
+        self.minimum_size_var = StringVar(master=self.top)
+        self.maximum_size_var = StringVar(master=self.top)
+        self.active_category = 'all'
+        self.active_min_bytes = None
+        self.active_max_bytes = None
         self.columns = 4
         self.last_width = 0
         
@@ -95,6 +147,39 @@ class ThumbnailViewerWindow:
         sort_menu.set(self.app._('sort_time_desc'))
         sort_menu.pack(side='left')
         sort_menu.bind('<<ComboboxSelected>>', self.sort_and_update)
+
+        filter_frame = ttk.Frame(self.top, style='App.TFrame', padding=(12, 4))
+        filter_frame.pack(fill='x')
+        Label(filter_frame, text=self.app._('filter_category'), bg=COLORS['background'],
+              fg=COLORS['muted']).pack(side='left', padx=(0, 5))
+        self._category_labels = {
+            'all': self.app._('filter_all'),
+            'image': self.app._('filter_images'),
+            'video': self.app._('filter_videos'),
+            'thumbnail': self.app._('filter_thumbnails'),
+        }
+        self._category_by_label = {label: key for key, label in self._category_labels.items()}
+        self.category_var.set(self._category_labels['all'])
+        self.category_combo = ttk.Combobox(
+            filter_frame, textvariable=self.category_var, state='readonly', width=12,
+            values=list(self._category_labels.values()))
+        self.category_combo.pack(side='left')
+        self.category_combo.bind('<<ComboboxSelected>>', self._on_category_change)
+        Label(filter_frame, text=self.app._('filter_min_size'), bg=COLORS['background'],
+              fg=COLORS['muted']).pack(side='left', padx=(12, 4))
+        self.minimum_size_entry = ttk.Entry(filter_frame, textvariable=self.minimum_size_var, width=8)
+        self.minimum_size_entry.pack(side='left')
+        Label(filter_frame, text=self.app._('filter_max_size'), bg=COLORS['background'],
+              fg=COLORS['muted']).pack(side='left', padx=(8, 4))
+        self.maximum_size_entry = ttk.Entry(filter_frame, textvariable=self.maximum_size_var, width=8)
+        self.maximum_size_entry.pack(side='left')
+        Label(filter_frame, text=self.app._('filter_mb'), bg=COLORS['background'],
+              fg=COLORS['muted']).pack(side='left', padx=(4, 8))
+        self.apply_button = ttk.Button(filter_frame, text=self.app._('filter_apply'),
+                                       style='Secondary.TButton', command=self.apply_size_filter)
+        self.apply_button.pack(side='left')
+        self.minimum_size_entry.bind('<Return>', self.apply_size_filter)
+        self.maximum_size_entry.bind('<Return>', self.apply_size_filter)
 
         self.page_label = Label(control_frame, text="", bg=COLORS['background'], fg=COLORS['muted'])
         self.page_label.pack(side='right', padx=(8, 10))
@@ -229,8 +314,8 @@ class ThumbnailViewerWindow:
                     self._update_delete_progress(*result)
                 elif not getattr(self, '_close_requested', False):
                     if kind == 'metadata' and generation == self._metadata_generation:
-                        self.all_images = result
-                        self.sort_and_update()
+                        self.source_images = list(result)
+                        self._refresh_filtered_items()
                     elif kind == 'thumbnails' and generation == self._preview_generation:
                         image_data, decoded = result
                         for path, image in decoded.items():
@@ -262,6 +347,29 @@ class ThumbnailViewerWindow:
         self._clear_all_selection()
         self._build_page_groups()
         self.update_view()
+
+    def _on_category_change(self, event=None):
+        category = self._category_by_label.get(self.category_var.get(), 'all')
+        self.active_category = category
+        self._refresh_filtered_items()
+
+    def apply_size_filter(self, event=None):
+        try:
+            minimum, maximum = self._parse_size_range(
+                self.minimum_size_var.get(), self.maximum_size_var.get())
+        except ValueError:
+            messagebox.showerror(self.app._('error_title'), self.app._('filter_invalid_range'),
+                                 parent=self.top)
+            return 'break'
+        self.active_min_bytes, self.active_max_bytes = minimum, maximum
+        self._refresh_filtered_items()
+        return 'break'
+
+    def _refresh_filtered_items(self):
+        self.all_images = self._filter_items(
+            self.source_images, self.active_category,
+            self.active_min_bytes, self.active_max_bytes)
+        self.sort_and_update()
 
     def _build_page_groups(self):
         try:
@@ -432,6 +540,9 @@ class ThumbnailViewerWindow:
             self.photo_references.clear()
         self.items_per_page = None
         self.sort_option = None
+        self.category_var = None
+        self.minimum_size_var = None
+        self.maximum_size_var = None
         self.app = None
 
     def _request_close(self):
@@ -689,6 +800,8 @@ class ThumbnailViewerWindow:
                 file_data.pop(year)
         failed = set(result.failed)
         self.selected_paths.intersection_update(failed)
+        if hasattr(self, 'source_images'):
+            self.source_images = [img for img in self.source_images if img['path'] not in succeeded]
         if not hasattr(self, 'page_groups') or not self.page_groups:
             self._build_page_groups()
         self.page_groups = [[img for img in group if img['path'] not in succeeded]

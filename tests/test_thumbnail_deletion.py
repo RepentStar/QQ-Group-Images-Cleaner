@@ -191,6 +191,34 @@ class ThumbnailDeletionTests(unittest.TestCase):
         viewer._finish_selected_deletion(DeletionResult(['e'], []))
         self.assertEqual([[x['path'] for x in group] for group in viewer.page_groups], [['b']])
 
+    def test_filtered_deletion_updates_source_without_backfilling_and_clear_does_not_restore(self):
+        viewer = _viewer_for_finish([{'path': p} for p in 'abcde'], [])
+        viewer.source_images = [{'path': p, 'category': 'image', 'role': 'original',
+                                 'size': 1, 'time': ord(p)} for p in 'abcde']
+        viewer.source_images.append({'path': 'hidden', 'category': 'video', 'role': 'original',
+                                     'size': 2, 'time': 200})
+        viewer.all_images = viewer._filter_items(viewer.source_images, 'image')
+        viewer.page_groups = [viewer.all_images[:2], viewer.all_images[2:4], viewer.all_images[4:]]
+        viewer.current_page = 1
+        viewer.items_per_page = type('Var', (), {'get': lambda self: '2'})()
+        viewer.sort_option = type('Var', (), {'get': lambda self: 'sort_time_asc'})()
+        viewer.active_category = 'image'
+        viewer.active_min_bytes = viewer.active_max_bytes = None
+        viewer.selected_paths = {'a', 'b'}
+
+        with patch('lib.ThumbnailViewerWindow.messagebox.showerror'):
+            viewer._finish_selected_deletion(DeletionResult(['a'], ['b']))
+
+        self.assertEqual([item['path'] for item in viewer.source_images], list('bcde') + ['hidden'])
+        self.assertEqual(viewer.selected_paths, {'b'})
+        self.assertEqual([[item['path'] for item in group] for group in viewer.page_groups],
+                         [['b'], ['c', 'd'], ['e']])
+        viewer.active_category = 'all'
+        viewer._refresh_filtered_items()
+        self.assertEqual([item['path'] for item in viewer.all_images], list('bcde') + ['hidden'])
+        self.assertEqual([[item['path'] for item in group] for group in viewer.page_groups],
+                         [['b', 'c'], ['d', 'e'], ['hidden']])
+
     def test_failed_deletion_stays_in_original_page_and_middle_group_is_retained(self):
         viewer = _viewer_for_finish([{'path': p} for p in 'abcd'], [])
         viewer.items_per_page = type('Var', (), {'get': lambda self: '2'})()

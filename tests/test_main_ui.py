@@ -27,7 +27,7 @@ try:
             yield from descendants(child)
     comboboxes = [widget for widget in descendants(viewer.top)
                   if widget.winfo_class() == 'TCombobox']
-    assert len(comboboxes) == 2, comboboxes
+    assert len(comboboxes) == 3, comboboxes
     viewer.top.destroy()
     app.set_theme_preference('dark')
     assert errors == [], errors
