@@ -1,14 +1,173 @@
 """Exercise batch enumeration against real Windows file metadata."""
 
 import os
+import stat
 from pathlib import Path
 import tempfile
 import unittest
+import ctypes
 from unittest.mock import patch
 
 
 @unittest.skipUnless(os.name == 'nt', 'Windows batch directory enumeration')
 class WindowsScanTests(unittest.TestCase):
+    def test_handle_header_read_returns_kind_and_matching_file_snapshot(self):
+        from lib.windows_scan import read_kind_snapshot
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'image.bin'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n' + b'x' * 10000)
+            kind, info = read_kind_snapshot(str(path))
+            expected = os.lstat(str(path))
+            self.assertEqual(kind, 'image')
+            self.assertEqual((stat.S_IFMT(info.st_mode), info.st_dev, info.st_ino, info.st_size,
+                              info.st_mtime_ns, info.st_file_attributes),
+                             (stat.S_IFMT(expected.st_mode), expected.st_dev, expected.st_ino,
+                              expected.st_size, expected.st_mtime_ns,
+                              expected.st_file_attributes))
+
+    def test_header_read_reports_incompatible_file_sharing(self):
+        from lib.windows_scan import _close, _create, read_kind_snapshot
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'busy.bin'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n')
+            handle = _create(str(path), 0x80000000, 0, None, 3, 0x00200000, None)
+            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+            try:
+                with self.assertRaises(OSError):
+                    read_kind_snapshot(str(path))
+            finally:
+                _close(handle)
+
+    def test_header_read_is_bounded_and_prevents_replacement_until_verified(self):
+        from lib import windows_scan
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'image'
+            replacement = Path(root) / 'replacement'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n' + b'x' * 10000)
+            replacement.write_bytes(b'\xff\xd8\xff' + b'y' * 10005)
+            real_read = windows_scan._read_file
+            attempts = []
+
+            def read(handle, buffer, size, count, overlapped):
+                self.assertEqual(size, 4096)
+                with self.assertRaises(OSError) as failure:
+                    os.replace(str(replacement), str(path))
+                attempts.append(failure.exception.winerror)
+                return real_read(handle, buffer, size, count, overlapped)
+
+            with patch('lib.windows_scan._read_file', side_effect=read):
+                kind, info = windows_scan.read_kind_snapshot(str(path))
+            self.assertEqual(kind, 'image')
+            self.assertEqual(len(attempts), 1)
+            self.assertIn(attempts[0], (5, 32))
+            self.assertEqual(info.st_size, 10008)
+            # Closing the read handle releases the rename restriction.
+            os.replace(str(replacement), str(path))
+
+    def test_scan_detects_write_during_native_read_and_keeps_other_files(self):
+        from lib import windows_scan
+        from lib.media_scan import scan_targets
+        from lib.media_types import ScanTarget
+        with tempfile.TemporaryDirectory() as root:
+            pic = Path(root) / '123' / 'nt_qq' / 'nt_data' / 'Pic'
+            directory = pic / '2026-01' / 'Ori'
+            directory.mkdir(parents=True)
+            path = directory / 'changed'
+            good = directory / 'good'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n')
+            good.write_bytes(b'\x89PNG\r\n\x1a\n')
+            real_read = windows_scan._read_file
+
+            def read(handle, buffer, size, count, overlapped):
+                with open(str(path), 'ab') as stream:
+                    stream.write(b'changed')
+                return real_read(handle, buffer, size, count, overlapped)
+
+            with patch('lib.windows_scan._read_file', side_effect=read):
+                result = scan_targets([ScanTarget(str(pic), 'image', 'ntqq', str(pic))])
+            self.assertEqual([item.path for item in result.files], [str(good)])
+            self.assertEqual(result.skipped_counts, {'changed': 1})
+            self.assertEqual(result.errors, [])
+
+    def test_scan_compares_native_handle_with_enumerated_identity(self):
+        from lib import media_scan, windows_scan
+        from lib.media_types import ScanTarget
+        with tempfile.TemporaryDirectory() as root:
+            pic = Path(root) / '123' / 'nt_qq' / 'nt_data' / 'Pic'
+            directory = pic / '2026-01' / 'Ori'
+            directory.mkdir(parents=True)
+            path = directory / 'image'
+            replacement = Path(root) / 'replacement'
+            contents = b'\x89PNG\r\n\x1a\n'
+            path.write_bytes(contents)
+            replacement.write_bytes(contents)
+            timestamp = os.lstat(str(path)).st_mtime_ns
+            os.utime(str(replacement), ns=(timestamp, timestamp))
+            real_read = windows_scan.read_kind_snapshot
+
+            def read(filename):
+                os.replace(str(replacement), str(path))
+                return real_read(filename)
+
+            with patch('lib.windows_scan.read_kind_snapshot', side_effect=read):
+                result = media_scan.scan_targets(
+                    [ScanTarget(str(pic), 'image', 'ntqq', str(pic))])
+            self.assertEqual(result.files, [])
+            self.assertEqual(result.skipped_counts, {'changed': 1})
+
+    def test_native_reader_rejects_directory_and_releases_handle_on_read_error(self):
+        from lib import windows_scan
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises((OSError, ValueError)):
+                windows_scan.read_kind_snapshot(root)
+            path = Path(root) / 'image'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n')
+            with patch('lib.windows_scan._read_file', side_effect=OSError('read failed')):
+                with self.assertRaises(OSError):
+                    windows_scan.read_kind_snapshot(str(path))
+            os.remove(str(path))
+
+    def test_native_reader_rejects_reparse_file_before_reading_contents(self):
+        from lib import windows_scan
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'image'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n')
+            real_info = windows_scan._get_info
+
+            def reparse_info(handle, pointer):
+                result = real_info(handle, pointer)
+                info = ctypes.cast(pointer, ctypes.POINTER(windows_scan._ByHandleInfo)).contents
+                info.attributes |= 0x400
+                return result
+
+            # Emulate a cloud/filter reparse file without requiring symlink privileges.
+            with patch('lib.windows_scan._get_info', side_effect=reparse_info):
+                with self.assertRaises(ValueError):
+                    windows_scan.read_kind_snapshot(str(path))
+            os.remove(str(path))
+
+    def test_scan_busy_native_file_reports_error_and_keeps_good_file(self):
+        from lib import media_scan, windows_scan
+        from lib.media_types import ScanTarget
+        with tempfile.TemporaryDirectory() as root:
+            pic = Path(root) / '123' / 'nt_qq' / 'nt_data' / 'Pic'
+            directory = pic / '2026-01' / 'Ori'
+            directory.mkdir(parents=True)
+            busy = directory / 'busy'
+            good = directory / 'good'
+            busy.write_bytes(b'\x89PNG\r\n\x1a\n')
+            good.write_bytes(b'\x89PNG\r\n\x1a\n')
+            handle = windows_scan._create(str(busy), 0x80000000, 0, None, 3, 0, None)
+            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+            try:
+                result = media_scan.scan_targets(
+                    [ScanTarget(str(pic), 'image', 'ntqq', str(pic))])
+            finally:
+                windows_scan._close(handle)
+            self.assertEqual([item.path for item in result.files], [str(good)])
+            self.assertEqual(len(result.errors), 1)
+            self.assertIn(str(busy), result.errors[0])
+
     def test_batch_entries_match_lstat_across_multiple_buffers(self):
         from lib.windows_scan import entries
         with tempfile.TemporaryDirectory() as root:

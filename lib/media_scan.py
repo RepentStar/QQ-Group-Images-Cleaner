@@ -169,6 +169,9 @@ def _read_kind(path):
 
 
 def _read_kind_snapshot(path):
+    if os.name == 'nt':
+        from lib.windows_scan import read_kind_snapshot
+        return read_kind_snapshot(path)
     with open(path, 'rb') as stream:
         header = stream.read(_HEADER_LIMIT)
         try:
@@ -286,9 +289,14 @@ def scan_targets(targets, progress=None):
                 ) + root_ancestors
             return ancestor_cache[key]
 
-        pending = [(root, (), root_ancestors[0][1])]
+        relative_root = os.path.relpath(root, category_root)
+        root_parts = [] if relative_root == '.' else relative_root.split(os.sep)
+        root_month = root_parts[0] if target.layout == 'ntqq' and root_parts else None
+        root_role = (root_parts[1].lower() if target.layout == 'ntqq'
+                     and len(root_parts) == 2 else None)
+        pending = [(root, (), root_ancestors[0][1], root_month, root_role)]
         while pending:
-            directory, directory_entries, identity = pending.pop()
+            directory, directory_entries, identity, month, role = pending.pop()
             for entry in _entries(directory, errors, identity):
                 path = entry.path
                 try:
@@ -296,24 +304,40 @@ def scan_targets(targets, progress=None):
                     if _linked(info):
                         skipped['linked'] += 1
                     elif stat.S_ISDIR(info.st_mode):
-                        if ((target.layout == 'legacy'
-                             and entry.name.lower() not in _TEMP_DIRECTORIES)
-                                or (target.layout != 'legacy'
-                                    and _valid_scope(path, category_root, target.layout))):
+                        child_month, child_role = month, role
+                        if target.layout == 'legacy':
+                            valid_directory = entry.name.lower() not in _TEMP_DIRECTORIES
+                        elif month is None:
+                            child_month = entry.name
+                            valid_directory = _month(child_month)
+                        elif role is None:
+                            child_role = entry.name.lower()
+                            valid_directory = child_role in ('ori', 'thumb')
+                        else:
+                            valid_directory = False
+                        if valid_directory:
                             pending.append((path, (entry,) + directory_entries,
-                                            (info.st_dev, info.st_ino)))
+                                            (info.st_dev, info.st_ino),
+                                            child_month, child_role))
                         else:
                             skipped['layout'] += 1
                     elif stat.S_ISREG(info.st_mode):
                         layout = (('original', None) if target.layout == 'legacy' else
-                                  _layout_file(path, category_root, target.layout))
+                                  (('original' if role == 'ori' else 'thumbnail', month)
+                                   if role is not None else None))
                         if layout is None:
                             skipped['layout'] += 1
                         elif _key(path) not in seen:
                             seen.add(_key(path))
-                            candidates.append((path, root, target.category, layout,
-                                               info, directory_ancestors(directory,
-                                                                          directory_entries)))
+                            extension = os.path.splitext(entry.name)[1].lower()
+                            if extension in _IGNORED_EXTENSIONS:
+                                skipped['excluded_extension'] += 1
+                            elif info.st_size == 0:
+                                skipped['empty'] += 1
+                            else:
+                                candidates.append((path, root, target.category, layout,
+                                                   info, directory_ancestors(directory,
+                                                                              directory_entries)))
                     else:
                         skipped['non_regular'] += 1
                 except (OSError, ValueError) as error:
@@ -323,26 +347,24 @@ def scan_targets(targets, progress=None):
     interval = max(1, (total + 99) // 100)
     for index, (path, root, category, (role, storage_month), info, ancestors) in enumerate(candidates, 1):
         try:
-            if os.path.splitext(path)[1].lower() in _IGNORED_EXTENSIONS:
-                skipped['excluded_extension'] += 1
-            elif info.st_size == 0:
-                skipped['empty'] += 1
-            else:
-                kind, after = _read_kind_snapshot(path)
-                if after is None:
-                    after = _regular_file_info(path)
+            kind, after = _read_kind_snapshot(path)
+            if after is None:
+                after = _regular_file_info(path)
+            changed = not _same_file(info, after)
+            if os.name != 'nt':
                 current_path = _regular_file_info(path)
-                if not _same_file(info, after) or not _same_file(after, current_path):
-                    skipped['changed'] += 1
-                elif kind != _expected_kind(category, role):
-                    skipped['unknown_type' if kind is None else 'wrong_type'] += 1
-                else:
-                    # Float st_mtime can round the last 100 ns into the next month.
-                    modified = datetime.datetime.fromtimestamp(info.st_mtime_ns // 1000000000)
-                    files.append(MediaFile(path, root, category, role, info.st_size,
-                                           info.st_mtime_ns, _StatIdentity(info, ancestors),
-                                           modified.year, modified.month, storage_month,
-                                           path if kind == 'image' else None))
+                changed = changed or not _same_file(after, current_path)
+            if changed:
+                skipped['changed'] += 1
+            elif kind != _expected_kind(category, role):
+                skipped['unknown_type' if kind is None else 'wrong_type'] += 1
+            else:
+                # Float st_mtime can round the last 100 ns into the next month.
+                modified = datetime.datetime.fromtimestamp(info.st_mtime_ns // 1000000000)
+                files.append(MediaFile(path, root, category, role, info.st_size,
+                                       info.st_mtime_ns, _StatIdentity(info, ancestors),
+                                       modified.year, modified.month, storage_month,
+                                       path if kind == 'image' else None))
         except (OSError, ValueError, OverflowError) as error:
             errors.append('{}: {}'.format(path, error))
         if progress and (index % interval == 0 or index == total):

@@ -266,6 +266,7 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual([item.path for item in self.media.build_deletion_records(files, [video])], [video])
         self.assertEqual([item.path for item in self.media.build_deletion_records(files, [another])], [another])
 
+    @patch('lib.media_scan.os.name', 'portable')
     def test_snapshot_change_while_header_is_read_skips_the_file(self):
         path = self.write(self.pic, '2026-01/Ori/first')
         real_open = builtins.open
@@ -287,6 +288,7 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual(result.files, [])
         self.assertEqual(result.skipped_counts.get('changed'), 1)
 
+    @patch('lib.media_scan.os.name', 'portable')
     def test_same_size_same_mtime_replacement_while_header_is_read_is_skipped(self):
         path = self.write(self.pic, '2026-01/Ori/first')
         replacement = self.write(self.base, 'replacement',
@@ -311,6 +313,7 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual(result.files, [])
         self.assertEqual(result.skipped_counts.get('changed'), 1)
 
+    @patch('lib.media_scan.os.name', 'portable')
     def test_path_replacement_after_header_open_is_skipped(self):
         path = self.write(self.pic, '2026-01/Ori/first')
         replacement = self.write(self.base, 'replacement', JPEG)
@@ -435,6 +438,36 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual(progress[-1], (2, 2))
         self.assertTrue(all(0 <= current <= total for current, total in progress))
 
+    def test_scan_progress_excludes_ignored_and_empty_files(self):
+        self.write(self.pic, '2026-01/Ori/ignored.tmp')
+        self.write(self.pic, '2026-01/Ori/empty', b'')
+        accepted = self.write(self.pic, '2026-01/Ori/accepted')
+        progress = []
+
+        result = self.media.scan_targets(
+            [self.target()], lambda current, total: progress.append((current, total)))
+
+        self.assertEqual([item.path for item in result.files], [accepted])
+        self.assertEqual(result.skipped_counts, {'excluded_extension': 1, 'empty': 1})
+        self.assertEqual(progress[-1], (1, 1))
+
+    def test_ntqq_local_role_scan_keeps_only_direct_media_and_reports_filtered_files(self):
+        accepted = self.write(self.pic, '2026-01/Ori/accepted')
+        self.write(self.pic, '2026-01/Ori/ignored.json')
+        self.write(self.pic, '2026-01/Ori/nested/hidden')
+        self.write(self.pic, '2026-01/Thumb/other')
+        progress = []
+        role_root = os.path.join(self.pic, '2026-01', 'Ori')
+
+        result = self.media.scan_targets(
+            [self.target(root=role_root)],
+            lambda current, total: progress.append((current, total)))
+
+        self.assertEqual([item.path for item in result.files], [accepted])
+        self.assertEqual(result.skipped_counts.get('excluded_extension'), 1)
+        self.assertEqual(result.skipped_counts.get('layout'), 1)
+        self.assertEqual(progress[-1], (1, 1))
+
     def test_permission_errors_are_reported_and_other_files_survive(self):
         denied = self.write(self.pic, '2026-01/Ori/denied')
         good = self.write(self.pic, '2026-01/Thumb/good')
@@ -451,6 +484,7 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual([item.path for item in result.files], [good])
         self.assertTrue(any('denied' in str(error) for error in result.errors))
 
+    @patch('lib.media_scan.os.name', 'portable')
     def test_unreadable_headers_are_reported_without_including_file(self):
         denied = self.write(self.pic, '2026-01/Ori/denied')
         real_open = builtins.open
@@ -465,6 +499,7 @@ class MediaScanTests(unittest.TestCase):
         self.assertEqual(result.files, [])
         self.assertTrue(result.errors)
 
+    @patch('lib.media_scan.os.name', 'portable')
     def test_large_video_reads_only_a_fixed_header(self):
         path = self.write(self.video, '2026-01/Ori/large.mp4', MP4)
         with open(path, 'ab') as stream:

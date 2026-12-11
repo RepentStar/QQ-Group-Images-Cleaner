@@ -22,6 +22,10 @@ _close.restype = wintypes.BOOL
 _get_info = _kernel.GetFileInformationByHandle
 _get_info.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
 _get_info.restype = wintypes.BOOL
+_read_file = _kernel.ReadFile
+_read_file.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                       ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
+_read_file.restype = wintypes.BOOL
 
 
 class _ByHandleInfo(ctypes.Structure):
@@ -107,5 +111,40 @@ def entries(directory, expected_identity=None):
                     break
                 offset += record.next
         return result
+    finally:
+        _close(handle)
+
+
+def read_kind_snapshot(path):
+    """Identify a bounded media header and snapshot the exact opened file handle."""
+    # Keep the path stable until the post-read handle snapshot has been captured.
+    handle = _create(path, 0x80000000, 0x3, None, 3, 0x00200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        info = _ByHandleInfo()
+        if not _get_info(handle, ctypes.byref(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if info.attributes & 0x410:
+            raise ValueError('reparse or non-regular file: ' + path)
+        buffer = ctypes.create_string_buffer(4096)
+        bytes_read = wintypes.DWORD()
+        if not _read_file(handle, buffer, len(buffer), ctypes.byref(bytes_read), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not _get_info(handle, ctypes.byref(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if info.attributes & 0x400:
+            raise ValueError('reparse file: ' + path)
+        if info.attributes & 0x10:
+            raise ValueError('non-regular file: ' + path)
+        snapshot = _Info(stat.S_IFREG, info.volume,
+                         (info.index_high << 32) | info.index_low,
+                         (info.size_high << 32) | info.size_low,
+                         (((info.modified.dwHighDateTime << 32)
+                           | info.modified.dwLowDateTime)
+                          - 116444736000000000) * 100,
+                         info.attributes)
+        from lib.media_scan import _media_kind
+        return _media_kind(buffer.raw[:bytes_read.value]), snapshot
     finally:
         _close(handle)
