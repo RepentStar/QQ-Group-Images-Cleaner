@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="128" height="128" viewBox="0 0 128 128">
+  <title>QQ 聊天媒体清理器</title>
+  <defs>
+    <path id="broom" d="M-4.5-8v-20a4.5 4.5 0 0 1 9 0v20L8-5l6 17H3L0 7l-3 5h-11l6-17Z"/>
+  </defs>
+  <rect x="5" y="5" width="118" height="118" rx="28" fill="#2045BD"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 29h51a12 12 0 0 1 12 12v34a12 12 0 0 1-12 12H48L31 98V86a12 12 0 0 1-9-11V41a12 12 0 0 1 12-12Z"/>
+    <path d="m36 72 12-11 10 8 13-15 14 16"/>
+  </g>
+  <circle cx="45" cy="47" r="5" fill="#FFFFFF"/>
+  <g transform="translate(90 88) rotate(35)">
+    <use xlink:href="#broom" fill="#2045BD" stroke="#2045BD" stroke-width="7" stroke-linejoin="round"/>
+    <use xlink:href="#broom" fill="#A8F5C4"/>
+  </g>
+</svg>

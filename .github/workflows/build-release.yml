@@ -42,6 +42,8 @@ jobs:
           --windowed
           --name "QQ-Group-Images-Cleaner"
           --version-file version.txt
+          --icon assets/icon.ico
+          --add-data "assets/icon.png;assets"
           qq_group_images_cleaner.py
 
       # 第五步：创建 Release 并上传打包好的文件
